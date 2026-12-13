@@ -1,0 +1,81 @@
+# DynamicAutoSoar
+
+Autonomous **leeside dynamic soaring** for an RC glider on stock **ArduPlane 4.7** firmware, with an onboard
+Lua controller. A wind station on the ridge crest sends wind speed and direction to the aircraft.
+
+The glider flies near-circular loops in a plane tilted up toward the wind. Each loop crosses the
+shear layer that separates from the crest twice:
+- climbing upwind into the wind above the layer,
+- descending downwind into the calm lee eddy below it.
+
+Each crossing adds airspeed (Rayleigh cycle; Richardson 2012, `Dynamic soaring.pdf`).
+
+```
+ ground station ──RS485/UDP──> dsoar-wx bridge ──MAVLink COMMAND_LONG 31010 (2 Hz)──> ArduPlane
+   (crest mast)                 filter: W10, dir, gust, W60, σ                         ds_soar.lua
+                                                                                         └ modules/ds/*  (pure Lua)
+                                                                                              fsm · plan · guidance
+ Python sim runs the same modules/ds/* Lua (Lua 5.3 via lupa) against a ridge shear-layer wind field
+```
+
+## Layout
+| Path | What |
+|---|---|
+| `src/dsoar/planner/` | Paper equations (Eq. 1–9), parabolic polar, loop sizing under a g-limit (`dsoar-plan`) |
+| `src/dsoar/sim/windfield.py` | Ridge, separated tanh shear layer, lee eddy, slope lift, OU gusts |
+| `src/dsoar/sim/glider.py`, `closedloop.py` | Rate-tracking glider, closed loop with the vehicle Lua state machine (`dsoar-sim`) |
+| `src/dsoar/sim/glider6dof.py`, `json_backend.py` | Moment-based 6DOF (spanwise strips in the shear), ArduPilot SITL JSON backend (`dsoar-json`) |
+| `src/dsoar/sim/gluesim.py` | Runs the **real** `ds_soar.lua` on mocked ArduPilot bindings, with MAVLink wind messages |
+| `src/dsoar/ground/` | Wind bridge: drivers (Modbus RTU ultrasonic, NMEA MWV, UDP JSON for ESP32/sim, replay), filters, uplink (`dsoar-wx`) |
+| `src/dsoar/tools/` | `dsoar-site` (survey → `ds_site.lua`), `dsoar-logs` (per-loop table, shear-layer fit → `DS_ZOFS`, `DS_WK`) |
+| `vehicle/scripts/` | `ds_soar.lua` (ArduPilot glue), `modules/ds/{geom,guidance,plan,site,fsm,wxlink}.lua`, vendored `MAVLink/` |
+| `vehicle/params/` | `ds_common.parm` (required firmware settings), `ds_initial.parm` (first-flight DS_*), `ds_sitl.parm` |
+| `docs/` | [paper notes](docs/paper-notes.md), [parameters](docs/params.md), [field checklist](docs/field-checklist.md) |
+
+## Quick start
+```bash
+uv sync
+uv run pytest                      # 65 tests: paper tables, Lua modules, closed loop, glue, bridge, 6DOF, tools
+uv run dsoar-plan --vc 16 --ld 20 --nmax 6           # what loop/airspeed to expect per wind
+uv run dsoar-sim --W 10 --T 60                       # closed-loop DS with the vehicle Lua; CSV in out/
+uv run dsoar-sim --W 10 --gust 0.15 --dir-sigma 10   # gusty
+tools/fetch_ap_lua.sh              # re-vendor MAVLink Lua modules for the firmware tag (Plane-4.7.3)
+```
+Sample result: 10 m/s wind, a glider with Vc 16 m/s and L/D 20, 6 g limit.
+- Steady loops at 41–45 m/s (≈4.5× the wind) with a 45–53 m radius.
+- Path error RMS ≈1% of the radius.
+- Energy holds flat from loop to loop.
+- The planner predicts 42 m/s for this case.
+
+## Vehicle install
+1. Flash ArduPlane 4.7.x. Load `vehicle/params/ds_common.parm`, then `ds_initial.parm` (starts in **shadow** mode, `DS_MODE 1`).
+2. Copy to the SD card:
+   - `vehicle/scripts/ds_soar.lua` → `APM/scripts/`
+   - `vehicle/scripts/modules/` → `APM/scripts/modules/`
+   - the site file from `dsoar-site survey.csv --name mysite` → `APM/scripts/modules/ds_site.lua`
+3. Assign a 3-position switch to `RCx_OPTION 300`.
+4. Ground: `dsoar-wx --config my.yaml`. `uplink.url` points at mavlink-router or the MAVProxy `--out`.
+   The bridge uses its own sysid (252) and sends no heartbeat.
+
+How engagement and release work:
+- **Engage:** fly FBWA, CRUISE or FBWB upwind above the crest, then switch high.
+- **Release:** happens instantly on switch low, any mode change, stick deflection, or any exit/abort.
+  The firmware also drops scripted control if the script stops sending commands for 1 s.
+
+## Status
+| Phase | State |
+|---|---|
+| P0 scaffolding, P1 planner | done |
+| P2 closed-loop guidance | done: sustained loops, all exit/abort paths tested |
+| Vehicle glue | done, tested on mocked bindings (incl. MAVLink decode/ACK, shadow mode, missing site) |
+| P4 bridge | done, tested end-to-end over UDP MAVLink |
+| P3 SITL | 6DOF and JSON backend done and unit-tested; **ArduPilot SITL build/run pending** (`tools/run_sitl.sh`) |
+| P5 bench/HIL, P6 field ladder | not started. See [field checklist](docs/field-checklist.md) |
+
+Unverified, to settle in SITL, bench or field testing:
+- Plane with the JSON backend end to end.
+- The Lua update rate on an H7.
+- u-blox RTK under high g.
+- EKF behaviour in strong shear.
+- Flaps/crow under scripted control.
+- The output rate of the chosen anemometer.

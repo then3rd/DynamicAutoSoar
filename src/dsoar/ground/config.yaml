@@ -1,0 +1,36 @@
+# dsoar-wx bridge configuration (copy and edit per site)
+
+driver:
+  # Generic RS485 Modbus ultrasonic (check the datasheet for registers/scales):
+  type: modbus
+  port: /dev/ttyUSB0
+  baud: 9600
+  slave: 1
+  fc: 3
+  speed_reg: 0
+  dir_reg: 1
+  speed_scale: 0.01
+  dir_scale: 1.0
+  rate_hz: 4
+  # NMEA MWV sensor instead:
+  # type: nmea_mwv
+  # port: /dev/ttyUSB0
+  # baud: 4800
+  # DIY ESP32 / simulator station emulator:
+  # type: udp_json
+  # port: 14660
+
+mast_offset_deg: 0.0   # added to sensor direction if its north mark is not aligned to true north
+stale_s: 3.0           # no sample for this long -> station flagged unhealthy (aircraft won't engage)
+min_rate_hz: 0.5
+send_hz: 2.0
+
+uplink:
+  # mavlink-router / MAVProxy output, or a telemetry radio directly (e.g. /dev/ttyUSB1,57600)
+  url: udpout:127.0.0.1:14550
+  target_system: 1
+  target_component: 1
+  source_system: 252   # NOT the GCS sysid
+  sim: false
+
+log_dir: logs/wx

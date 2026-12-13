@@ -1,0 +1,54 @@
+# DS_* parameters (ds_soar.lua, table key 88)
+
+Defaults live in `vehicle/scripts/modules/ds/fsm.lua` (`M.DEFAULTS`) and in `GLUE_DEFAULTS` in `ds_soar.lua`.
+The parameter index order is fixed by `PARAM_ORDER` in `ds_soar.lua`. Only append new parameters at the end of that list.
+
+| Param | Default | Meaning |
+|---|---|---|
+| ENABLE | 1 | 0 = script idle |
+| MODE | 2 | 0 off · 1 shadow (compute and log, never take control) · 2 active |
+| SW_FN | 300 | RC aux function of the 3-position DS switch (low releases, high engages) |
+| GPS_MIN | 6 | minimum GPS fix to engage or stay engaged (6 RTK fixed, 5 float, 3 3D) |
+| STICK | 0.5 | roll/pitch stick deflection that releases control immediately |
+| WOVR_SPD / WOVR_DIR | 0 / 0 | manual wind override (m/s, deg from); 0 = use the ground station |
+| RATE_HZ | 50 | script update rate |
+| VC, LDMAX | 16, 20 | airframe cruise (max L/D) speed m/s and (L/D)max: from glide tests |
+| NMAX | 6 | hard load-factor limit on commanded lift (g) |
+| NPLAN | 4 | load factor the loop radius is sized for, at the expected airspeed |
+| DERATE | 0.8 | usable fraction of the wind (finite layer thickness) for the expected-speed estimate |
+| NEXIT | 4 | load-factor limit during exit |
+| RMIN, RMAX | 20, 90 | loop radius bounds, m |
+| RSTEP, AZSTEP | 0.1, 5 | maximum change per loop: radius fraction, azimuth deg |
+| TILT | 30 | loop plane tilt from horizontal, deg (raised on the upwind side) |
+| ZOFS | 1.0 | loop centre height above the crest = shear-layer estimate, m (`dsoar-logs` suggests it) |
+| XOFS | 0 | loop centre distance downwind of the crest; 0 = R·cos(tilt) + XMARG |
+| XMARG | 15 | extra downwind margin, m |
+| DIRN | 1 | loop direction (±1) |
+| WMIN, WMAX | 5, 25 | wind range to engage or continue, m/s (after WK) |
+| WK | 1.0 | station speed → upper-layer wind factor (`dsoar-logs` suggests it) |
+| WX_TMO | 5 | wind message older than this = stale (no engagement), s |
+| WX_GRACE | 10 | time allowed in LOOP with stale or out-of-range wind before exit, s |
+| DIR_MAX | 30 | loop azimuth limited to ±this from the crest normal, deg |
+| VMIN_X, VNE | 14, 75 | exit below or above this airspeed, m/s |
+| VMAX | 65 | speed governor: above this the loop is raised 1 m per loop |
+| HMARG | 6 | terrain clearance (now, and predicted TPRED ahead) that triggers ABORT, m |
+| TPRED | 0.6 | prediction horizon for the terrain check, s |
+| EMARG | 4 | exit if 0.7·V²/2g + h_above_crest < EMARG (can't climb out) |
+| EDROP, NEGLOOPS | 2, 3 | exit if loop-phase energy falls by > EDROP m per loop for NEGLOOPS loops |
+| APP, CAPL, TAU | 0.8, 12, 0.35 | guidance: approach slope, capture length m, velocity-direction time constant s |
+| ROLL_TC, KN, LIFTMIN | 0.1, 8, 0.3 | roll time constant s, load-error gain m, minimum lift (g) for lift-vector roll |
+| MAXLOOPS | 0 | exit after this many loops (0 = unlimited) |
+| ECAP, EPATH | 0.25, 0.6 | capture tolerance; path-error exit (fractions of R) |
+| CAPT_TMO | 15 | ENTRY timeout, s |
+| EXIT_H, EXIT_T, ABORT_T | 12, 8, 2 | exit: level-off height above crest m, maximum exit time s, maximum abort pull s |
+
+Log messages:
+
+| Message | Rate | Fields |
+|---|---|---|
+| `DSG` | 50 Hz, when active | St, Th, R, Er, En, Nc, Nm, Pc, Qc, Rc, Tas, H, Clr, Dt |
+| `DSL` | per loop | N, V, E, Npk, R |
+| `DSWX` | each wind message | W, Dir, Gst, W60, Sig, Seq, Fl, Ok |
+| `DSA` | 25 Hz, always | S, H, Clr, Tas, VN, VE, VD, Q1–Q4, Nz: air data for `dsoar-logs` |
+
+Named floats sent to the GCS: `DS_ST` (state), `DS_RDY` (ready), `DS_WAGE` (age of the wind data).

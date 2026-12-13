@@ -1,0 +1,271 @@
+-- ds/fsm.lua: dynamic-soaring state machine. Pure Lua: the vehicle glue (ds_soar.lua) or the simulator
+-- feeds it a sensor snapshot each cycle and applies the returned rate commands.
+--
+-- States: STANDBY -> ENTRY -> LOOP -> EXIT -> STANDBY, with ABORT (pull up) from any active state.
+-- Pilot override (DS switch low, stick input, base mode change) releases immediately from any state.
+--
+-- Input snapshot `s` fields:
+--   t (s), p, v (NED m, m/s, rel. EKF origin), q (body->NED quat), f_body (specific force, body m/s^2),
+--   tas (m/s), ekf_ok, gps_ok, rc_ok, mode_ok, fence_ok, overrun (bools), sw (0 low,1 mid,2 high),
+--   stick (bool: pilot stick deflection), wx = {W=, dir_from=, age=} or nil
+-- Output: { engage=bool, p=, q=, r= (deg/s), state=, reason=, log={...} }
+
+local g3 = require("ds/geom")
+local gd = require("ds/guidance")
+local plan = require("ds/plan")
+
+local M = {}
+M.__index = M
+
+M.STANDBY, M.ENTRY, M.LOOP, M.EXIT, M.ABORT = 0, 1, 2, 3, 4
+M.NAMES = { [0] = "STANDBY", "ENTRY", "LOOP", "EXIT", "ABORT" }
+
+M.DEFAULTS = {
+  MODE = 2, VC = 16, LDMAX = 20, NMAX = 6, NPLAN = 4, DERATE = 0.8, NEXIT = 4, RMIN = 20, RMAX = 90, RSTEP = 0.1, AZSTEP = 5,
+  TILT = 30, ZOFS = 1.0, XOFS = 0, XMARG = 15, DIRN = 1,
+  WMIN = 5, WMAX = 25, WK = 1.0, WX_TMO = 5, WX_GRACE = 10, DIR_MAX = 30,
+  VMIN_X = 14, VNE = 75, VMAX = 65, HMARG = 6, TPRED = 0.6, EMARG = 4, EDROP = 2, NEGLOOPS = 3,
+  APP = 0.8, CAPL = 12, TAU = 0.35, ROLL_TC = 0.1, KN = 8, LIFTMIN = 0.3,
+  MAXLOOPS = 0, ECAP = 0.25, EPATH = 0.6, CAPT_TMO = 15, EXIT_H = 12, EXIT_T = 8, ABORT_T = 2,
+}
+
+local G = gd.G
+local UP = { x = 0, y = 0, z = -1 }
+
+function M.new(params, site)
+  local self = setmetatable({}, M)
+  self.P = {}
+  for k, v in pairs(M.DEFAULTS) do self.P[k] = v end
+  for k, v in pairs(params or {}) do self.P[k] = v end
+  self.site = site
+  self.state = M.STANDBY
+  self.latched = false -- DS switch must leave HIGH before another engagement
+  self:reset_loop_stats()
+  return self
+end
+
+function M:reset_loop_stats()
+  self.loops, self.prev_th, self.e_hist, self.zadj = 0, nil, {}, 0
+  self.vsum, self.vn, self.npk, self.v_loop = 0, 0, 0, nil
+  self.cap_t, self.last_wx_ok = nil, nil
+end
+
+function M:set_params(params)
+  for k, v in pairs(params) do self.P[k] = v end
+end
+
+-- wind usable for planning: fresh and in range (applies the station calibration factor WK)
+function M:wind_status(wx)
+  local P = self.P
+  if not wx then return false, "no wind" end
+  if wx.age > P.WX_TMO then return false, "wind stale" end
+  local W = wx.W * P.WK
+  if W < P.WMIN then return false, "wind low" end
+  if W > P.WMAX then return false, "wind high" end
+  return true, nil, W
+end
+
+function M:readiness(s)
+  local ok, why = self:wind_status(s.wx)
+  if not ok then return false, why end
+  if not s.ekf_ok then return false, "ekf" end
+  if not s.gps_ok then return false, "gps" end
+  if not s.rc_ok then return false, "rc" end
+  if not s.mode_ok then return false, "mode" end
+  if not s.fence_ok then return false, "fence" end
+  if s.tas < 1.3 * self.P.VC then return false, "slow" end
+  local clr, _, h = self.site:clearance(s.p)
+  if clr < 2 * self.P.HMARG or h < self.P.ZOFS then return false, "low" end
+  return true, nil
+end
+
+function M:goto_state(st, reason)
+  if st ~= self.state then
+    self.state, self.t_state, self.reason = st, self.t, reason
+  end
+end
+
+-- commands for a desired acceleration with load limit nlim
+function M:fly_accel(s, a_des, nlim)
+  -- air-velocity direction: body x axis (off by alpha/beta only). The EKF wind estimate lags far
+  -- too much across a shear layer to be used here. A sim may pass s.va_hat for comparison.
+  local va_hat = s.va_hat or g3.q_rotate(s.q, { x = 1, y = 0, z = 0 })
+  local fl = gd.lift_for_accel(a_des, va_hat)
+  local P = self.P
+  local p, q, r, phi_e, along = gd.rates_for_lift(fl, { q = s.q, tas = s.tas, f_body = s.f_body },
+    { roll_tc = P.ROLL_TC, kn = P.KN, nmax = nlim, lift_min = P.LIFTMIN })
+  return p, q, r, phi_e, along
+end
+
+function M:update(s)
+  local P = self.P
+  self.t = s.t
+  self.t_state = self.t_state or s.t
+  local out = { engage = false, p = 0, q = 0, r = 0 }
+  local log = {}
+  out.log = log
+
+  -- latch: after an exit/override, require the DS switch to leave HIGH before re-engaging
+  if s.sw < 2 then self.latched = false end
+
+  -- pilot override from any active state: immediate release, no manoeuvre
+  if self.state ~= M.STANDBY and (s.sw == 0 or s.stick or not s.mode_ok or P.MODE == 0) then
+    self:goto_state(M.STANDBY, s.stick and "stick" or (s.mode_ok and "switch" or "mode"))
+    self.latched = true
+  end
+
+  local clr, s_r, h_r = self.site:clearance(s.p)
+  local ppred = g3.axpy(s.p, P.TPRED, s.v)
+  local clr_pred = self.site:clearance(ppred)
+  log.clr, log.h = math.min(clr, clr_pred), h_r
+
+  -- --- STANDBY --------------------------------------------------------
+  if self.state == M.STANDBY then
+    local ready, why = self:readiness(s)
+    self.ready, self.why = ready, why
+    if s.sw == 2 and not self.latched then
+      if ready then
+        local W = s.wx.W * P.WK
+        self:reset_loop_stats()
+        self.W_plan = W
+        self.v_exp = plan.v_expected(W, P.VC, P.LDMAX, P.NPLAN, P.DERATE)
+        self.L = plan.make(P, self.site, s.wx.dir_from, math.max(s.tas, self.v_exp), nil, 0)
+        self:goto_state(M.ENTRY, "engage")
+      else
+        self.latched = true
+        self.reason = "not ready: " .. tostring(why)
+      end
+    end
+    out.state, out.reason = self.state, self.reason
+    if self.state == M.STANDBY then return out end
+  end
+
+  -- --- safety checks for active states --------------------------------
+  local wx_ok, wx_why = self:wind_status(s.wx)
+  if wx_ok then self.last_wx_ok = s.t end
+  if self.state ~= M.ABORT then
+    if clr_pred < P.HMARG or clr < P.HMARG then
+      self:goto_state(M.ABORT, "terrain")
+    end
+  end
+  if self.state == M.ENTRY or self.state == M.LOOP then
+    local why
+    if s.tas < P.VMIN_X then why = "slow"
+    elseif s.tas > P.VNE then why = "vne"
+    elseif not s.ekf_ok then why = "ekf"
+    elseif not s.gps_ok then why = "gps"
+    elseif not s.rc_ok then why = "rc"
+    elseif not s.fence_ok then why = "fence"
+    elseif s.overrun then why = "overrun"
+    elseif not wx_ok and (s.t - (self.last_wx_ok or s.t)) > P.WX_GRACE then why = wx_why
+    elseif (s.tas * s.tas / (2 * G)) * 0.7 + h_r < P.EMARG then why = "energy reserve"
+    end
+    if why then self:goto_state(M.EXIT, why) end
+  end
+
+  -- --- active guidance -------------------------------------------------
+  local a_des, nlim
+  local L = self.L
+  local pr = gd.project(L, s.p, s.v)
+  log.th, log.er, log.en, log.R = pr.th, pr.e_r, pr.e_n, L.R
+
+  if self.state == M.ENTRY or self.state == M.LOOP then
+    local k = { app = P.APP, L = P.CAPL, tau = P.TAU }
+    a_des, nlim = gd.path_accel(L, pr, s.v, k), P.NMAX
+    if self.state == M.ENTRY then
+      if math.abs(pr.e_r) < P.ECAP * L.R and math.abs(pr.e_n) < P.ECAP * L.R then
+        self.cap_t = self.cap_t or s.t
+        if s.t - self.cap_t > 1.0 then
+          self:goto_state(M.LOOP, "captured")
+          self.prev_th = pr.th
+        end
+      else
+        self.cap_t = nil
+      end
+      if s.t - self.t_state > P.CAPT_TMO then self:goto_state(M.EXIT, "capture timeout") end
+    else
+      self:loop_bookkeeping(s, pr, h_r, wx_ok)
+      if math.abs(pr.e_r) > P.EPATH * L.R or math.abs(pr.e_n) > P.EPATH * L.R then
+        self:goto_state(M.EXIT, "path error")
+      end
+    end
+  end
+
+  if self.state == M.ABORT then
+    a_des, nlim = g3.scale(UP, 0.8 * P.NMAX * G), P.NMAX
+    if (s.t - self.t_state > P.ABORT_T) or (s.v.z < -3 and clr > P.HMARG and clr_pred > P.HMARG) then
+      self:goto_state(M.EXIT, self.reason)
+    end
+  end
+
+  if self.state == M.EXIT then
+    -- climb upwind (into the wind, out of the lee) at 35 deg, then level off above the crest so the
+    -- pilot / base mode gets the aircraft in level flight with flying speed, not nose-high and slowing
+    local h_above = h_r > P.EXIT_H
+    local climb = h_above and 0 or math.rad(35)
+    local dir = g3.unit(g3.add(g3.scale(L.xw, -math.cos(climb)), g3.scale(UP, math.sin(climb))))
+    a_des, nlim = gd.dir_accel(dir, s.v, P.TAU * 2), P.NEXIT
+    local gamma = math.asin(g3.clamp(-s.v.z / math.max(g3.norm(s.v), 1), -1, 1))
+    local done_h = h_above and math.abs(gamma) < math.rad(12)
+    if done_h or s.t - self.t_state > P.EXIT_T then
+      self:goto_state(M.STANDBY, self.reason)
+      self.latched = true
+      out.state, out.reason = self.state, self.reason
+      return out
+    end
+  end
+
+  if self.state == M.STANDBY then
+    out.state, out.reason = self.state, self.reason
+    return out
+  end
+
+  local p, q, r, phi_e, along = self:fly_accel(s, a_des, nlim)
+  out.engage = true
+  out.p, out.q, out.r = math.deg(p), math.deg(q), math.deg(r)
+  out.state, out.reason = self.state, self.reason
+  log.ncmd, log.nmeas, log.phie = along / G, -s.f_body.z / G, phi_e
+  return out
+end
+
+-- per-loop statistics, energy trend and re-planning at the top of the loop
+function M:loop_bookkeeping(s, pr, h_r, wx_ok)
+  local P = self.P
+  self.vsum, self.vn = self.vsum + s.tas, self.vn + 1
+  local n = -s.f_body.z / G
+  if n > self.npk then self.npk = n end
+  local prev = self.prev_th or pr.th
+  self.prev_th = pr.th
+  -- top of loop: th crosses pi/2 -> re-plan (size from last loop's mean airspeed, wind direction)
+  if prev < math.pi / 2 and pr.th >= math.pi / 2 and self.v_loop and wx_ok then
+    if self.v_loop > P.VMAX then
+      self.zadj = self.zadj + 1.0
+    else
+      self.zadj = math.max(self.zadj - 0.5, 0)
+    end
+    local W = s.wx.W * P.WK
+    self.v_exp = plan.v_expected(W, P.VC, P.LDMAX, P.NPLAN, P.DERATE)
+    self.L = plan.make(P, self.site, s.wx.dir_from, math.max(self.v_loop, self.v_exp), self.L, self.zadj)
+  end
+  -- loop wrap at th = 0 (climbing upwind crossing)
+  if prev > 1.5 * math.pi and pr.th < 0.5 * math.pi then
+    self.loops = self.loops + 1
+    self.v_loop = self.vsum / math.max(self.vn, 1)
+    local e = s.tas * s.tas / (2 * G) + h_r
+    table.insert(self.e_hist, e)
+    self.last_loop = { n = self.loops, v = self.v_loop, e = e, npk = self.npk, R = self.L.R }
+    self.vsum, self.vn, self.npk = 0, 0, 0
+    local k = #self.e_hist
+    if k > P.NEGLOOPS then
+      local falling = true
+      for i = k - P.NEGLOOPS + 1, k do
+        if self.e_hist[i] > self.e_hist[i - 1] - P.EDROP then falling = false end
+      end
+      if falling then self:goto_state(M.EXIT, "energy falling") end
+    end
+    if P.MAXLOOPS > 0 and self.loops >= P.MAXLOOPS then self:goto_state(M.EXIT, "max loops") end
+    if not wx_ok then self:goto_state(M.EXIT, "wind") end
+  end
+end
+
+return M

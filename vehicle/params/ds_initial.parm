@@ -1,0 +1,28 @@
+# Conservative DS_* values for first autonomous flights (field step F2/F3). Raise NMAX stepwise
+# (6 -> 8 -> 10 -> 12) only after log review. Defaults otherwise come from ds/fsm.lua.
+# (Comments on their own lines: MAVProxy's param loader rejects trailing comments.)
+DS_ENABLE    1
+# start in SHADOW (compute + log, never take control); set 2 for active
+DS_MODE      1
+# airframe cruise (max L/D) airspeed m/s and (L/D)max, from glide tests
+DS_VC        16
+DS_LDMAX     20
+# hard load-factor limit for commands; load factor the loop is sized for
+DS_NMAX      6
+DS_NPLAN     4
+# usable fraction of station wind (finite shear-layer thickness)
+DS_DERATE    0.8
+DS_TILT      30
+# loop centre height above the crest (estimated shear layer), m
+DS_ZOFS      1.0
+# extra downwind margin of the loop from the crest line, m
+DS_XMARG     15
+# terrain clearance abort, m
+DS_HMARG     8
+DS_WMIN      6
+DS_WMAX      20
+# station -> upper-layer wind factor (fit from F1 logs with dsoar-logs)
+DS_WK        1.0
+DS_MAXLOOPS  3
+# 6 = RTK fixed
+DS_GPS_MIN   6

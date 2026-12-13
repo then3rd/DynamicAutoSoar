@@ -1,0 +1,7 @@
+# SITL-only overrides (JSON physics backend: dsoar.sim.json_backend)
+# SITL's simulated GPS reports a 3D fix, not RTK
+DS_GPS_MIN   3
+DS_MODE      2
+DS_MAXLOOPS  0
+# SITL has no ds_site survey error; keep default margins
+SCHED_LOOP_RATE 50

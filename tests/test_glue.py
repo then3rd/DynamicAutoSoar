@@ -1,0 +1,48 @@
+"""The real vehicle script ds_soar.lua on mocked ArduPilot bindings, in closed loop with the glider sim."""
+
+import pytest
+
+from dsoar.sim.closedloop import Scenario
+from dsoar.sim.gluesim import run_glue
+
+
+@pytest.fixture(scope="module")
+def nominal(tmp_path_factory):
+    return run_glue(Scenario(W=10, T=30), tmp_path_factory.mktemp("site"),
+                    events=[(2.0, "sw", 2), (25.0, "mode", 6)])
+
+
+def test_engages_loops_and_releases_on_mode_change(nominal):
+    r = nominal
+    assert not r.crashed
+    assert "DS: LOOP (captured)" in r.texts
+    assert r.enable_calls == [5, 255]  # took control in FBWA, released once
+    assert "DS: released (mode)" in r.texts
+    assert r.logs.get("DSL", 0) >= 2 and r.logs.get("DSG", 0) > 500
+
+
+def test_wind_messages_decoded_and_acked(nominal):
+    r = nominal
+    assert r.logs["DSWX"] == len(r.acks) >= 55
+    assert all(cmd == 31010 and res == 0 for cmd, res, _ in r.acks)
+    seqs = [s for *_, s in r.acks]
+    assert seqs == sorted(seqs) and seqs[0] == 1
+
+
+def test_unhealthy_station_rejected_no_engage(tmp_path):
+    r = run_glue(Scenario(W=10, T=5), tmp_path, events=[(2.0, "sw", 2)], wx_flags=0.0)
+    assert all(res == 2 for _, res, _ in r.acks)  # MAV_RESULT_DENIED
+    assert r.enable_calls == []
+    assert any("not ready: no wind" in t for t in r.texts)
+
+
+def test_shadow_mode_never_takes_control(tmp_path):
+    r = run_glue(Scenario(W=10, T=8), tmp_path, events=[(0.0, "param:DS_MODE", 1), (2.0, "sw", 2)])
+    assert "DS: ENTRY (engage)" in r.texts
+    assert r.enable_calls == []
+
+
+def test_missing_site_blocks_arming(tmp_path):
+    r = run_glue(Scenario(W=10, T=3), tmp_path, events=[(1.0, "sw", 2)], with_site=False)
+    assert any("no ds_site.lua" in t for t in r.texts)
+    assert r.enable_calls == []

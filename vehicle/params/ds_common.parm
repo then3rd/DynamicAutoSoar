@@ -1,0 +1,43 @@
+# ArduPlane 4.7.x settings required by ds_soar.lua (names/ranges checked against Plane-4.7.3 source).
+# Load on top of the airframe's tuned params. Airframe-specific values live in airframe_*.parm.
+
+# --- scripting ---
+SCR_ENABLE       1
+SCR_HEAP_SIZE    300000
+SCR_VM_I_COUNT   200000
+# main loop rate (takes effect on reboot; 300 is fine on an H7)
+SCHED_LOOP_RATE  300
+
+# --- DS engage switch: 3-position switch on a spare channel, aux function 300 (= DS_SW_FN) ---
+RC9_OPTION       300
+
+# --- scripted rate control ---
+# commanded rates are clipped to these (deg/s): 12 g at 30 m/s needs ~225 deg/s pitch
+ACRO_ROLL_RATE   360
+ACRO_PITCH_RATE  360
+ACRO_YAW_RATE    90
+# rudder is only driven under scripted control when the yaw rate controller is enabled
+YAW_RATE_ENABLE  1
+# speed scaler is clamped against AIRSPEED_MAX: keep it >= top DS airspeed (range 5..100)
+AIRSPEED_MAX     80
+
+# --- airspeed in shear ---
+# ARSPD_OPTIONS default 11 includes the EKF-consistency check (bit 3) and wind-max disable (bit 0),
+# both of which can reject a healthy pitot while crossing a 10+ m/s shear layer. Trade-off: a real
+# pitot failure is not auto-detected; the script's VMIN_X/VNE limits and the pilot remain.
+ARSPD_OPTIONS    0
+ARSPD_WIND_MAX   0
+AHRS_WIND_MAX    0
+
+# --- navigation: height from RTK GPS (static pressure is unusable at 50-70 m/s in a fuselage) ---
+EK3_SRC1_POSZ    3
+GPS_NAVFILTER    8
+GPS1_RATE_MS     100
+
+# --- failsafes ---
+# a GCS-loss mode change mid-loop near terrain is worse than continuing; wind-link loss is handled
+# by the script (DS_WX_TMO / DS_WX_GRACE). RC loss: script exits as soon as rc:has_valid_input() drops.
+FS_GCS_ENABL     0
+
+# --- geofence: always fly DS inside a polygon + altitude fence ---
+FENCE_ENABLE     1
