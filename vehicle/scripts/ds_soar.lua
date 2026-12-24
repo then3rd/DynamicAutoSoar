@@ -34,7 +34,7 @@ local PARAM_ORDER = {
   "VMIN_X", "VNE", "VMAX", "HMARG", "TPRED", "EMARG", "EDROP", "NEGLOOPS",
   "APP", "CAPL", "TAU", "ROLL_TC", "KN", "LIFTMIN",
   "MAXLOOPS", "ECAP", "EPATH", "CAPT_TMO", "EXIT_H", "EXIT_T", "ABORT_T",
-  "WX_USE",
+  "WX_USE", "UNL_T",
 }
 local GLUE_DEFAULTS = { ENABLE = 1, SW_FN = 300, GPS_MIN = 6, STICK = 0.5, WOVR_SPD = 0, WOVR_DIR = 0, RATE_HZ = 50 }
 

@@ -26,6 +26,7 @@ M.DEFAULTS = {
   WMIN = 5, WMAX = 25, WK = 1.0, WX_TMO = 5, WX_GRACE = 10, DIR_MAX = 30,
   VMIN_X = 14, VNE = 75, VMAX = 65, HMARG = 6, TPRED = 0.6, EMARG = 4, EDROP = 2, NEGLOOPS = 3,
   APP = 0.8, CAPL = 12, TAU = 0.35, ROLL_TC = 0.25, KN = 3, LIFTMIN = 0.3,
+  UNL_T = 0.2, -- ease off this long (s) before the point where the last loop's gust load peaked; 0 = off
   WX_USE = 0, -- 0: fly on onboard sensors only; 1: require and use the ground-station wind
   MAXLOOPS = 0, ECAP = 0.25, EPATH = 0.6, CAPT_TMO = 15, EXIT_H = 12, EXIT_T = 8, ABORT_T = 2,
 }
@@ -49,6 +50,7 @@ function M:reset_loop_stats()
   self.loops, self.prev_th, self.e_hist, self.zadj = 0, nil, {}, 0
   self.vsum, self.vn, self.npk, self.v_loop = 0, 0, 0, nil
   self.cap_t, self.last_wx_ok = nil, nil
+  self.dn, self.dn_th, self.gust, self.nplan = 0, nil, nil, self.P.NPLAN
 end
 
 function M:set_params(params)
@@ -75,8 +77,16 @@ function M:replan(s, h_r, W, prev)
   local P = self.P
   local v = math.sqrt(s.tas ^ 2 + 2 * G * math.max(h_r - (prev and prev.h_c or P.ZOFS), 0))
   if prev then v = math.max(v, self.v_loop) elseif not W then v = math.max(v, 2.7 * P.VC) end
+  -- g peaks over the limit: widen the loop (down to a 3 g plan), and tighten it again once they are gone
+  if prev then
+    local npk, was = self.last_loop.npk, self.nplan
+    if npk > P.NMAX + 1 then self.nplan = math.max(was - 0.5, math.min(3, P.NPLAN))
+    elseif npk < P.NMAX then self.nplan = math.min(was + 0.25, P.NPLAN) end
+    -- a wider loop settles at a lower airspeed: start the energy trend over, it is not a dying loop
+    if self.nplan < was then self.e_hist = {} end
+  end
   if W then v = math.max(v, plan.v_expected(W, P.VC, P.LDMAX, P.NPLAN, P.DERATE)) end
-  self.L = plan.make(P, self.site, W and s.wx.dir_from, v, prev, self.zadj)
+  self.L = plan.make(P, self.site, W and s.wx.dir_from, v, prev, self.zadj, self.nplan)
 end
 
 function M:readiness(s)
@@ -198,6 +208,11 @@ function M:update(s)
       if s.t - self.t_state > P.CAPT_TMO then self:goto_state(M.EXIT, "capture timeout") end
     else
       self:loop_bookkeeping(s, pr, h_r, wx_ok, W)
+      -- the shear crossing hits at the same place every loop, too fast to react to: make room for it
+      if self.gust and P.UNL_T > 0 then
+        local ahead = g3.wrap_pi(self.gust.th - pr.th) * L.R / math.max(pr.v_t, 1)
+        if ahead > -0.05 and ahead < P.UNL_T then nlim = g3.clamp(P.NMAX - self.gust.dn, 0.5, P.NMAX) end
+      end
       if math.abs(pr.e_r) > P.EPATH * L.R or math.abs(pr.e_n) > P.EPATH * L.R then
         self:goto_state(M.EXIT, "path error")
       end
@@ -235,6 +250,7 @@ function M:update(s)
 
   local p, q, r, phi_e, along = self:fly_accel(s, a_des, nlim)
   out.engage = true
+  self.ncmd = along / G
   out.p, out.q, out.r = math.deg(p), math.deg(q), math.deg(r)
   out.state, out.reason = self.state, self.reason
   log.ncmd, log.nmeas, log.phie = along / G, -s.f_body.z / G, phi_e
@@ -247,6 +263,8 @@ function M:loop_bookkeeping(s, pr, h_r, wx_ok, W)
   self.vsum, self.vn = self.vsum + s.tas, self.vn + 1
   local n = -s.f_body.z / G
   if n > self.npk then self.npk = n end
+  local dn = n - (self.ncmd or n) -- load the wind added to the commanded one
+  if dn > self.dn then self.dn, self.dn_th = dn, pr.th end
   local prev = self.prev_th or pr.th
   self.prev_th = pr.th
   -- top of loop: th crosses pi/2 -> re-plan
@@ -265,7 +283,8 @@ function M:loop_bookkeeping(s, pr, h_r, wx_ok, W)
     local e = s.tas * s.tas / (2 * G) + h_r
     table.insert(self.e_hist, e)
     self.last_loop = { n = self.loops, v = self.v_loop, e = e, npk = self.npk, R = self.L.R }
-    self.vsum, self.vn, self.npk = 0, 0, 0
+    self.gust = self.dn_th and { th = self.dn_th, dn = self.dn }
+    self.vsum, self.vn, self.npk, self.dn, self.dn_th = 0, 0, 0, 0, nil
     local k = #self.e_hist
     if k > P.NEGLOOPS then
       local falling = true

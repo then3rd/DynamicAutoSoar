@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 
 from dsoar.planner.sizing import operating_point, radius_for
-from dsoar.sim.glider import quat_from_euler, quat_to_dcm
+from dsoar.sim.glider import quat_from_dcm, quat_from_euler, quat_to_dcm
 from dsoar.sim.luahost import LuaHost
 
 
@@ -125,3 +125,52 @@ def test_rates_roll_toward_lift(host):
     p, *_ = gd.rates_for_lift(fl, host.table({"q": q, "tas": 30, "f_body": host.vec([0, 0, -9.8])}),
                               host.table({"roll_tc": 0.1, "kn": 8, "nmax": 6, "lift_min": 0.3}))
     assert p > 0  # roll right
+
+
+def test_eases_off_just_before_known_gust(host):
+    gd, Fsm = host.require("ds/guidance"), host.require("ds/fsm")
+    site = host.require("ds/site").new(host.table({"name": "t", "lee_az": 90, "profile": [[-200, -60], [0, 0], [200, -60]]}),
+                                       host.vec([0, 0, 0]))
+    fsm = Fsm.new(host.table({}), site)
+    fsm.L = gd.loop(host.vec([0, 60, -30]), 90, 30, 40, 1)
+    pr = gd.project(fsm.L, gd.point(fsm.L, 4.0), host.vec([0, 0, 0]))
+    v = 30 * xyz(pr.that)
+    x = v / 30
+    z = xyz(pr.rhat)  # wings level with the turn: lift towards the loop centre
+    q = quat_from_dcm(np.column_stack([x, np.cross(z, x), z]))
+
+    def ncmd(gust_th):
+        fsm.state, fsm.t_state = Fsm.LOOP, 0
+        fsm.gust = host.table({"th": gust_th, "dn": 7.0})
+        out = fsm.update(fsm, host.table({
+            "t": 0.1, "p": gd.point(fsm.L, 4.0), "v": host.vec(v), "q": host.quat(q), "f_body": host.vec([0, 0, -20]),
+            "tas": 30, "sw": 2, "stick": False, "ekf_ok": True, "gps_ok": True, "rc_ok": True, "mode_ok": True,
+            "fence_ok": True, "overrun": False}))
+        assert int(out.state) == Fsm.LOOP
+        return out.log.ncmd
+
+    assert ncmd(4.1) < 0.6  # 0.13 s ahead
+    assert ncmd(5.0) > 1.5 and ncmd(3.5) > 1.5  # far ahead, already passed
+
+
+def test_plan_widens_after_g_peaks_and_recovers(host):
+    Fsm = host.require("ds/fsm")
+    site = host.require("ds/site").new(host.table({"name": "t", "lee_az": 90, "profile": [[-200, -60], [200, -60]]}),
+                                       host.vec([0, 0, 0]))
+    fsm = Fsm.new(host.table({}), site)  # NMAX 6, NPLAN 4
+    s = host.table({"tas": 50})
+    fsm.replan(fsm, s, 1, None)
+    fsm.v_loop = 50
+
+    def after(npk):
+        fsm.e_hist = host.table([50, 45])
+        fsm.last_loop = host.table({"npk": npk})
+        fsm.replan(fsm, s, 1, None, fsm.L)
+        return fsm.nplan, fsm.L.R, len(fsm.e_hist)
+
+    r0 = fsm.L.R
+    n1, r1, hist = after(10)
+    assert n1 == 3.5 and r1 > r0 and hist == 0  # the energy trend starts over
+    assert after(10)[0] == 3 and after(10)[::2] == (3, 2)  # never below 3; no more history resets there
+    assert after(6.5)[0] == 3  # deadband
+    assert [after(5)[0] for _ in range(5)] == [3.25, 3.5, 3.75, 4, 4]

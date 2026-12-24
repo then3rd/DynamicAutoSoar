@@ -30,7 +30,7 @@ Each step is gated on a log review of the previous one. Never skip a step. Raise
 | F1 | Pilot-flown DS, `DS_MODE 1` (shadow). | `dsoar-logs` fits the shear layer: set `DS_ZOFS`, `DS_WK`. Shadow ENTRY/LOOP/EXIT reasons make sense. No false aborts. |
 | F2 | Autonomous tilted circles **above** the crest in the wind (no shear), `DS_NMAX 4`, `DS_ZOFS` +20 m. | Path RMS < 0.1 R. Override drills at altitude. Script `Dt` 99th percentile < 30 ms. |
 | F3 | Autonomous DS: `DS_NMAX 6`, `DS_RMIN` large, `DS_MAXLOOPS 3`, then automatic exit. | Loop energy flat or rising (`DSL.E`). Clearance ≥ `HMARG` with margin. Exit levels off above the crest. |
-| F4 | Raise `DS_NMAX` 6 → 8 → 10 → 12 and `DS_NPLAN` with it. Enable the governor (`DS_VMAX`). | Peak `Nm` ≤ NMAX + 1. Airframe and servos show no flutter or slop. |
+| F4 | Raise `DS_NMAX` 6 → 8 → 10 → 12 and `DS_NPLAN` with it. Enable the governor (`DS_VMAX`). | Peak `Nm` ≤ NMAX + 1 away from the shear crossing. The crossing itself adds gust load on top: check it against the airframe limit at every step. Airframe and servos show no flutter or slop. |
 | F5 | Sustained sessions (`DS_MAXLOOPS 0`). Adapt `ZOFS` in flight. Wind shifts. | Long-run stability. No false exits. |
 
 ## Abort and exit reasons (GCS text "DS: EXIT (…)" / "DS: ABORT (…)")

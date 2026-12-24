@@ -40,10 +40,11 @@ function M.v_expected(W, vc, ld, nplan, derate)
 end
 
 -- P: parameter table, site: ds/site object, wind_from: deg or nil (crest normal), v_est: mean airspeed m/s,
--- prev: previous plan or nil, zadj: governor height adjustment m
-function M.make(P, site, wind_from, v_est, prev, zadj)
+-- prev: previous plan or nil, zadj: governor height adjustment m,
+-- nplan: load factor to size for if not P.NPLAN
+function M.make(P, site, wind_from, v_est, prev, zadj, nplan)
   local az = wind_from and M.loop_azimuth(wind_from, site.lee_az, P.DIR_MAX) or site.lee_az
-  local R = gd.plan_radius(v_est, P.VC, P.NPLAN, P.RMIN, P.RMAX)
+  local R = gd.plan_radius(v_est, P.VC, nplan or P.NPLAN, P.RMIN, P.RMAX)
   if prev then
     -- grow faster than shrink: a loop too small for the airspeed runs into the load limit. The top of the
     -- circle, where plans change, only moves up by dR*sin(tilt).

@@ -14,8 +14,9 @@ The parameter index order is fixed by `PARAM_ORDER` in `ds_soar.lua`. Only appen
 | WOVR_SPD / WOVR_DIR | 0 / 0 | manual wind override (m/s, deg from); 0 = use the ground station. Needs `WX_USE 1` |
 | RATE_HZ | 50 | script update rate |
 | VC, LDMAX | 16, 20 | airframe cruise (max L/D) speed m/s and (L/D)max: from glide tests |
-| NMAX | 6 | hard load-factor limit on commanded lift (g) |
-| NPLAN | 4 | load factor the loop radius is sized for, at the expected airspeed |
+| NMAX | 6 | load-factor limit on **commanded** lift (g). A sharp shear crossing adds its gust load on top: expect higher measured peaks |
+| NPLAN | 4 | load factor the loop radius is sized for, at the expected airspeed. After a loop that peaked above NMAX + 1 the plan eases towards 3 (wider loop, less g, fewer loops per minute), then back once peaks are under NMAX |
+| UNL_T | 0.2 | ease off this long (s) before the point where the previous loop's gust load peaked, to make room for it; 0 = off |
 | DERATE | 0.8 | usable fraction of the wind (finite layer thickness) for the expected-speed estimate |
 | NEXIT | 4 | load-factor limit during exit |
 | RMIN, RMAX | 20, 90 | loop radius bounds, m |
