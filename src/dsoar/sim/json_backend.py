@@ -4,8 +4,7 @@ SITL sends a binary servo packet per physics step to UDP 9002; we step the model
 reply with one JSON state line. Protocol: libraries/SITL/SIM_JSON.cpp and examples/JSON/readme.md.
 
     python -m dsoar.sim.json_backend --W 10 --dir-from 270 --lee-az 90
-    sim_vehicle.py -v ArduPlane -f plane --model JSON:127.0.0.1 --custom-location=<crest lat,lon,alt,0> \\
-        --add-param-file=vehicle/params/ds_common.parm --add-param-file=vehicle/params/ds_sitl.parm
+    arduplane --model JSON:127.0.0.1 --home <crest lat,lon,alt,0> --defaults ...   # see tools/run_sitl.sh
 
 The SITL home is the crest reference point, so JSON positions (NED from home) are the sim frame directly.
 The glider starts at rest on the crest. Climb out with the SITL motor (THROTTLE), then glide.
@@ -103,7 +102,7 @@ def main(argv=None):
     wf = RidgeWind(W=a.W, dir_from=a.dir_from, lee_az=a.lee_az, delta0=a.delta0, gust_sigma=a.gust)
     be = Backend(wf)
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    sock.bind(("0.0.0.0", a.port))
+    sock.bind(("127.0.0.1", a.port))
     print(f"JSON backend on udp {a.port}: W={a.W} from {a.dir_from}, lee {a.lee_az}")
     while True:
         data, addr = sock.recvfrom(256)

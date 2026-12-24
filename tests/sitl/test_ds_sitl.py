@@ -1,19 +1,146 @@
 """SITL end-to-end (P3). Opt-in: `uv run pytest -m sitl` with a built ArduPilot at $AP or external/ardupilot.
 
-Scenario: launch tools/run_sitl.sh components headless, climb above the crest, engage, expect LOOP and >= 5
-DSL loop records, then a mode change releases. Not yet run: the ArduPilot build is a pending step."""
+Runs tools/run_sitl.sh headless (real ArduPlane, ds_soar.lua and rate loops on the 6DOF ridge physics) and flies
+it over MAVLink as a pilot would: FBWA climb-out under power, engage from above and upwind of the crest, at least
+5 loops, then a mode change must release. Loops are counted from the script's own DSL log records."""
 
+import math
 import os
+import signal
+import subprocess
+import time
 from pathlib import Path
 
 import pytest
 
+os.environ.setdefault("MAVLINK20", "1")  # before mavutil is imported, for this and the other test modules
+from pymavlink import mavutil
+
 ROOT = Path(__file__).resolve().parents[2]
 AP = Path(os.environ.get("AP", ROOT / "external" / "ardupilot"))
+FBWA, LOITER = 5, 12
+IGNORE = 65535  # RC_CHANNELS_OVERRIDE: leave this channel alone
+WALL_LIMIT = 400  # s, whole flight
+LOOPS = 5
 
 pytestmark = pytest.mark.sitl
 
 
+class Pilot:
+    """Sticks, DS switch and telemetry. Time limits are in simulated seconds, bounded by WALL_LIMIT."""
+
+    def __init__(self):
+        self.m = mavutil.mavlink_connection("udpin:127.0.0.1:14550", source_system=255)
+        self.end = time.monotonic() + WALL_LIMIT
+        self.t = self.turns = 0.0
+        self.roll = self.pitch = 0.0  # stick, -1..1
+        self.thr, self.sw = 1000, 1000
+        self.auto = None  # (heading deg, height m, airspeed m/s) to fly with the sticks and throttle, or None
+        self.yaw = self.pos = self.tas = self.ack = None
+        self.texts, self.track = [], []
+
+    def pump(self):
+        x = self.m.recv_match(blocking=True, timeout=10)
+        assert x is not None, f"SITL went silent; texts: {self.texts}"
+        assert time.monotonic() < self.end, f"wall time limit; texts: {self.texts}"
+        kind = x.get_type()
+        if kind == "STATUSTEXT":
+            self.texts.append(x.text)
+            print(f"{self.t:6.1f} {x.text}")
+        elif kind == "LOCAL_POSITION_NED":
+            self.pos = (x.x, x.y, -x.z)
+        elif kind == "VFR_HUD":
+            self.tas = x.airspeed
+        elif kind == "COMMAND_ACK":
+            self.ack = x
+        elif kind == "ATTITUDE":
+            yaw = math.degrees(x.yaw)
+            if self.yaw is not None:
+                self.turns += ((yaw - self.yaw + 180) % 360 - 180) / 360
+            self.t, self.yaw = x.time_boot_ms * 1e-3, yaw
+            if self.pos and self.tas is not None:
+                self.track.append((self.t, *self.pos, self.tas, math.degrees(x.roll), math.degrees(x.pitch)))
+            if self.auto and self.pos and self.tas is not None:
+                heading, h, tas = self.auto
+                self.roll = max(-0.7, min(0.7, ((heading - yaw + 180) % 360 - 180) / 60))
+                self.pitch = max(-0.6, min(0.9, (h - self.pos[2]) / 15))
+                self.thr = round(max(1000, min(2000, 1250 + 100 * (tas - self.tas))))
+            self.m.mav.rc_channels_override_send(
+                1, 1, round(1500 + 500 * self.roll), round(1500 + 500 * self.pitch), self.thr, 1500,
+                *[IGNORE] * 4, self.sw, *[0] * 9)
+
+    def until(self, cond, limit, what):
+        t0 = self.t
+        while not cond():
+            self.pump()
+            assert self.t - t0 < limit, f"no {what} in {limit} s; t={self.t} pos={self.pos} texts: {self.texts}"
+
+    def said(self, text, limit, since=0):
+        self.until(lambda: any(text in s for s in self.texts[since:]), limit, repr(text))
+
+    def arm(self):
+        self.ack = None
+        self.m.mav.command_long_send(1, 1, mavutil.mavlink.MAV_CMD_COMPONENT_ARM_DISARM, 0, 1, 0, 0, 0, 0, 0, 0)
+        self.until(lambda: self.ack, 10, "arming reply")
+        return self.ack.result == 0
+
+
+def fly(pilot):
+    p = pilot
+    assert p.m.wait_heartbeat(timeout=60), "no heartbeat"
+    p.m.mav.request_data_stream_send(1, 1, mavutil.mavlink.MAV_DATA_STREAM_ALL, 10, 1)
+    p.said("SITL: DS params set", 30)
+    p.said("DS: site", 60)
+    p.m.mav.set_mode_send(1, mavutil.mavlink.MAV_MODE_FLAG_CUSTOM_MODE_ENABLED, FBWA)
+    t0 = p.t
+    while not p.arm():  # the EKF needs a while to pass the arming checks
+        assert p.t - t0 < 60, f"cannot arm: {p.texts}"
+        p.until(lambda t1=p.t: p.t > t1 + 2, 10, "telemetry")
+    # climb out into the wind, come back to the crest, then hands off, power off and engage
+    p.auto = 300, 40, 28
+    p.until(lambda: p.pos[2] > 35, 40, "climb")
+
+    def near_crest():  # aim a little upwind of it (the EKF origin, 5 m upwind of the crest)
+        n, e = -p.pos[0], -20 - p.pos[1]
+        p.auto = math.degrees(math.atan2(e, n)), 40, 28
+        return math.hypot(n, e) < 40
+
+    p.until(near_crest, 60, "return to the crest")
+    print(f"{p.t:6.1f} engaging at N {p.pos[0]:.0f} E {p.pos[1]:.0f} h {p.pos[2]:.0f} m, {p.tas:.0f} m/s")
+    p.auto, p.roll, p.pitch, p.thr, p.sw = None, 0, 0, 1000, 2000
+    p.said("DS: LOOP", 20)
+    n, turns = len(p.texts), p.turns
+    p.until(lambda: abs(p.turns - turns) > LOOPS + 1.5 or any("DS:" in s for s in p.texts[n:]), 120, "loops")
+    assert not any("DS:" in s for s in p.texts[n:]), f"left LOOP after {p.turns - turns:.1f} turns: {p.texts[n:]}"
+    p.m.mav.set_mode_send(1, mavutil.mavlink.MAV_MODE_FLAG_CUSTOM_MODE_ENABLED, LOITER)
+    p.said("DS: released (mode)", 5, since=n)
+
+
 @pytest.mark.skipif(not (AP / "build" / "sitl" / "bin" / "arduplane").exists(), reason="ArduPlane SITL not built")
-def test_sitl_loops():
-    pytest.skip("SITL scenario driver not implemented until the SITL build is available (P3)")
+def test_sitl_loops(tmp_path):
+    env = dict(os.environ, AP=str(AP), HEADLESS="1", SPEEDUP="20", WORK=str(tmp_path))
+    pilot = Pilot()
+    with open(tmp_path / "run_sitl.log", "w") as log:
+        sitl = subprocess.Popen([ROOT / "tools" / "run_sitl.sh"], env=env, stdout=log, stderr=log,
+                                start_new_session=True)
+        try:
+            fly(pilot)
+        finally:
+            sitl.terminate()
+            try:
+                sitl.wait(20)
+            finally:
+                try:  # the script cleans up after itself; this is for when it could not
+                    os.killpg(sitl.pid, signal.SIGKILL)
+                    leftover = True
+                except ProcessLookupError:
+                    leftover = False
+                pilot.m.close()
+    assert not leftover, "run_sitl.sh left processes behind"
+    log = mavutil.mavlink_connection(str(next((tmp_path / "logs").glob("*.BIN"))))
+    loops = []
+    while (r := log.recv_match(type="DSL")) is not None:
+        loops.append(r)
+        print(f"loop {r.N}: V={r.V:.1f} m/s  E={r.E:.1f} m  n_pk={r.Npk:.1f}  R={r.R:.1f} m")
+    assert len(loops) >= LOOPS
+    assert min(r.V for r in loops[-LOOPS:]) > 25
