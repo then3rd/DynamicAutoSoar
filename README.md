@@ -26,6 +26,7 @@ Each crossing adds airspeed (Rayleigh cycle; Richardson 2012, `Dynamic soaring.p
 | `src/dsoar/sim/glider.py`, `closedloop.py` | Rate-tracking glider, closed loop with the vehicle Lua state machine (`dsoar-sim`) |
 | `src/dsoar/sim/glider6dof.py`, `json_backend.py` | Moment-based 6DOF (spanwise strips in the shear), ArduPilot SITL JSON backend (`dsoar-json`) |
 | `src/dsoar/sim/gluesim.py` | Runs the **real** `ds_soar.lua` on mocked ArduPilot bindings, with MAVLink wind messages |
+| `src/dsoar/sim/picasim.py` | Flies the vehicle Lua in [PicaSim](https://github.com/Rowlhouse/PicaSim), an independent RC slope sim (`dsoar-picasim`, `tools/run_picasim.sh`) |
 | `src/dsoar/ground/` | Wind bridge: drivers (Modbus RTU ultrasonic, NMEA MWV, UDP JSON for ESP32/sim, replay), filters, uplink (`dsoar-wx`) |
 | `src/dsoar/tools/` | `dsoar-site` (survey → `ds_site.lua`), `dsoar-logs` (per-loop table, shear-layer fit → `DS_ZOFS`, `DS_WK`) |
 | `vehicle/scripts/` | `ds_soar.lua` (ArduPilot glue), `modules/ds/{geom,guidance,plan,site,fsm,wxlink}.lua`, vendored `MAVLink/` |
@@ -35,10 +36,12 @@ Each crossing adds airspeed (Rayleigh cycle; Richardson 2012, `Dynamic soaring.p
 ## Quick start
 ```bash
 uv sync
-uv run pytest                      # 65 tests: paper tables, Lua modules, closed loop, glue, bridge, 6DOF, tools
+uv run pytest                      # 71 tests: paper tables, Lua modules, closed loop, glue, bridge, 6DOF, tools
 uv run dsoar-plan --vc 16 --ld 20 --nmax 6           # what loop/airspeed to expect per wind
 uv run dsoar-sim --W 10 --T 60                       # closed-loop DS with the vehicle Lua; CSV in out/
 uv run dsoar-sim --W 10 --gust 0.15 --dir-sigma 10   # gusty
+uv sync --extra viz && uv run dsoar-sim --W 10 --T 30 --plot --animate out/ds.gif   # figure + replay
+W=11 tools/run_picasim.sh --T 120  # same Lua in PicaSim; put its Linux AppImage in external/picasim first
 tools/fetch_ap_lua.sh              # re-vendor MAVLink Lua modules for the firmware tag (Plane-4.7.3)
 ```
 Sample result: 10 m/s wind, a glider with Vc 16 m/s and L/D 20, 6 g limit.

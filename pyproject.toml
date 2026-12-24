@@ -19,6 +19,12 @@ dsoar-sim = "dsoar.sim.closedloop:main"
 dsoar-logs = "dsoar.tools.logs:main"
 dsoar-site = "dsoar.tools.site:main"
 dsoar-json = "dsoar.sim.json_backend:main"
+dsoar-picasim = "dsoar.sim.picasim:main"
+
+[project.optional-dependencies]
+viz = [
+    "matplotlib>=3.8",
+]
 
 [dependency-groups]
 dev = ["pytest>=8", "ruff>=0.6"]

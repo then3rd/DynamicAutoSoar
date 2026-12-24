@@ -8,3 +8,4 @@ logs/
 *.bin
 *.tlog
 eeprom.bin
+external/

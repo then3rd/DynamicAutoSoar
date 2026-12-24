@@ -1,0 +1,321 @@
+"""Fly the vehicle's Lua state machine (ds/fsm.lua) in PicaSim, an independent RC slope-soaring simulator.
+
+PicaSim supplies the aircraft, terrain and wind; none of dsoar's own physics is used. It listens on TCP
+7777 when mEnableSocketController="1" in its settings.xml (off by default). We take over the sticks and
+get one telemetry line per physics step (210 Hz, delivered in one batch per rendered frame).
+
+    dsoar-picasim --data <PicaSim data dir> --T 120
+
+PicaSim sends no gyro or accelerometer data, so both are differentiated from attitude and velocity.
+It takes sticks, not rates, so `RateLoop` stands in for ArduPlane's rate controllers. Between
+engagements `Pilot` slope-soars to height, then the DS switch goes high.
+
+Frames: PicaSim is x, y, z-up with body x forward, y left, z up. We use N = x, E = -y, D = -z.
+"""
+
+from __future__ import annotations
+
+import argparse
+import csv
+import math
+import socket
+import time
+import xml.etree.ElementTree as ET
+from dataclasses import dataclass
+from pathlib import Path
+
+import numpy as np
+
+from .closedloop import Result
+from .glider import G, quat_from_dcm
+from .luahost import LuaHost
+
+PORT = 7777
+DT = 1.0 / 210.0  # PicaSim's physics step at its default mPhysicsSubsteps = 7
+FLIP = np.array([1.0, -1.0, -1.0])  # PicaSim world/body axes <-> NED/FRD
+AIL, ELE, RUD = 0, 1, 2  # PicaSim channels: + is roll right, nose down, yaw right
+
+
+# --- link --------------------------------------------------------------------------------------------
+@dataclass
+class Sample:
+    p: np.ndarray  # NED m, PicaSim world origin
+    R: np.ndarray  # body FRD -> NED
+    v: np.ndarray  # ground velocity NED
+    va: np.ndarray  # air-relative velocity NED
+    agl: float
+
+
+def parse(line: str) -> Sample | None:
+    w = line.split()
+    if len(w) != 27 or w[2] != "Telemetry":
+        return None
+
+    def vec(i):
+        return np.array([float(x) for x in w[i:i + 3]])
+
+    x, z = vec(10), vec(14)
+    R = FLIP[:, None] * np.column_stack([x, np.cross(z, x), z]) * FLIP
+    # "wind" is the air velocity relative to the aircraft
+    return Sample(vec(6) * FLIP, R, vec(20) * FLIP, -vec(24) * FLIP, float(w[18]))
+
+
+class Link:
+    def __init__(self, host: str = "127.0.0.1", port: int = PORT, wait: float = 0.0):
+        t_end = time.monotonic() + wait
+        while True:
+            try:
+                self.sock = socket.create_connection((host, port), 10.0)
+                break
+            except ConnectionRefusedError:
+                if time.monotonic() > t_end:
+                    raise
+                time.sleep(0.5)
+        self.buf = b""
+        self.send("agent 0", "takecontrol", f"requesttelemetry {DT / 10:.6f}", "unpause")
+
+    def send(self, *cmds: str) -> None:
+        self.sock.sendall(("\n".join(cmds) + "\n").encode())
+
+    def sticks(self, u) -> None:
+        self.send(*(f"control {ch} {x:.4f}" for ch, x in zip((AIL, ELE, RUD), u)))
+
+    def frame(self) -> list[Sample]:
+        """Block for the next batch of telemetry, oldest first."""
+        out: list[Sample] = []
+        while not out:
+            data = self.sock.recv(65536)
+            if not data:
+                raise ConnectionError("PicaSim closed the connection")
+            *lines, self.buf = (self.buf + data).split(b"\n")
+            out = [s for s in map(parse, (ln.decode() for ln in lines)) if s]
+        return out
+
+    def close(self) -> None:
+        self.sock.close()
+
+
+class Estimator:
+    """Body rates and specific force by differencing over the last few physics steps."""
+
+    def __init__(self, span: int = 4):
+        self.span, self.h = span, []
+
+    def update(self, samples: list[Sample]) -> tuple[np.ndarray, np.ndarray]:
+        self.h = (self.h + samples)[-(self.span + 1):]
+        a, b = self.h[0], self.h[-1]
+        dt = (len(self.h) - 1) * DT
+        if dt <= 0:
+            return np.zeros(3), b.R.T @ np.array([0.0, 0.0, -G])
+        W = a.R.T @ b.R
+        w = np.array([W[2, 1] - W[1, 2], W[0, 2] - W[2, 0], W[1, 0] - W[0, 1]]) / (2 * dt)
+        return w, b.R.T @ ((b.v - a.v) / dt - np.array([0.0, 0.0, G]))
+
+
+class RateLoop:
+    """Body-rate commands -> sticks. Feed-forward scales with 1/V (steady rate per stick grows with V),
+    feedback with 1/V^2 (so does the control moment); less than that oscillates at loop speeds."""
+
+    def __init__(self, ff=(5.0, 5.0, 5.0), kp=(50.0, 60.0, 40.0), ki=(120.0, 350.0, 0.0)):
+        self.ff, self.kp, self.ki = np.array(ff), np.array(kp), np.array(ki)
+        self.i = np.zeros(3)
+
+    def update(self, w_cmd, w, tas: float, dt: float) -> np.ndarray:
+        e = np.asarray(w_cmd) - w
+        V = max(tas, 8.0)
+        u = self.ff * w_cmd / V + (self.kp * e + self.i) / V**2
+        self.i += np.where(np.abs(u) < 1.0, self.ki * e * dt, 0.0)
+        return np.clip(u, -1, 1) * np.array([1.0, -1.0, 1.0])
+
+
+# --- site --------------------------------------------------------------------------------------------
+@dataclass
+class Site:
+    crest: np.ndarray  # NED, PicaSim world origin
+    lee_az: float
+    profile: list
+    wind: float
+    dir_from: float
+
+    def table(self) -> dict:
+        return {"name": "picasim", "lee_az": self.lee_az, "profile": self.profile}
+
+
+def _bilinear(z: np.ndarray, cell: float, p: np.ndarray) -> np.ndarray:
+    g = np.clip(p / cell + (z.shape[0] - 1) / 2, 0, z.shape[0] - 1.001)
+    i = g.astype(int)
+    u, (x, y) = g - i, (i[..., 0], i[..., 1])
+    a, b = u[..., 0], u[..., 1]
+    return (z[x, y] * (1 - a) * (1 - b) + z[x + 1, y] * a * (1 - b) + z[x, y + 1] * (1 - a) * b
+            + z[x + 1, y + 1] * a * b)
+
+
+def survey(z: np.ndarray, cell: float, start_xy, wind: float, bearing: float, half_width: float = 30.0) -> Site:
+    """Crest, crest-normal and lee profile near start_xy of a height map z[ix, iy] centred on the origin.
+
+    The profile takes the highest ground within half_width either side, since a loop is that wide."""
+    b = math.radians(bearing)
+    to = np.array([-math.cos(b), -math.sin(b)])  # PicaSim's wind direction
+    side = np.array([-to[1], to[0]])
+    s, c = np.arange(-60, 61, 2.0), np.arange(-60, 61, 10.0)
+    grid = np.asarray(start_xy) + s[:, None, None] * to + c[None, :, None] * side
+    top = s[np.argmax(_bilinear(z, cell, grid), axis=0)]
+    slope, s0 = np.polyfit(c, top, 1)
+    n = to - slope * side
+    n /= np.linalg.norm(n)
+    along = np.array([-n[1], n[0]])
+    s, c = np.arange(-200, 301, 5.0), np.arange(-half_width, half_width + 1, 5.0)
+    crest = np.asarray(start_xy) + s0 * to
+    h = _bilinear(z, cell, crest + s[:, None, None] * n + c[None, :, None] * along).max(axis=1)
+    h0 = float(h[np.abs(s) < 30].max())
+    return Site(np.array([crest[0], -crest[1], -h0]), math.degrees(math.atan2(-n[1], n[0])) % 360,
+                [[float(a), float(b - h0)] for a, b in zip(s, h)], wind,
+                (math.degrees(math.atan2(-to[1], to[0])) + 180) % 360)
+
+
+def load_site(data: Path, scenery: str) -> Site:
+    """Survey a PicaSim 3D-panorama scenery (the type the dynamic-soaring site uses) from its files."""
+    text = (data / "SystemSettings" / "Environment" / f"{scenery}.xml").read_text()
+    root = ET.fromstring("<r>" + text.split("?>", 1)[1] + "</r>")  # these files have several root elements
+    env, ter = root.find("EnvironmentSettings").attrib, root.find("TerrainSettings").attrib
+    if ter["mType"] != "4":
+        raise SystemExit(f"{scenery}: only 3D panorama sceneries (terrain mType 4) are supported")
+    pan = ET.parse(data / ter["mPanoramaName"] / "Panorama.xml").getroot().attrib
+    n, lo, hi = int(pan["nx"]), float(pan["minZ"]), float(pan["maxZ"])
+    raw = np.fromfile(data / pan["heightmapFile"], "<u2").reshape(n, n).T
+    return survey(raw * (hi - lo) / 65535 + lo, float(pan["dx"]),
+                  (float(env["mObserverPosition.x"]), float(env["mObserverPosition.y"])),
+                  float(env["mWindSpeed"]), float(env["mWindBearing"]))
+
+
+# --- pilot -------------------------------------------------------------------------------------------
+class Pilot:
+    """Slope-soars back and forth upwind of the crest; asks for DS when high, fast and heading the right way."""
+
+    def __init__(self, lua: LuaHost, site: Site, vc: float, h_engage: float, dirn: float = 1.0,
+                 s_track: float = -35.0, half_leg: float = 70.0):
+        self.gd, self.lua, self.vc, self.h_engage = lua.require("ds/guidance"), lua, vc, h_engage
+        a = math.radians(site.lee_az)
+        self.lee = np.array([math.cos(a), math.sin(a), 0.0])
+        self.along = np.array([-self.lee[1], self.lee[0], 0.0])
+        self.side, self.entry_side = 1.0, -1.0 if dirn >= 0 else 1.0
+        self.s_track, self.half_leg = s_track, half_leg
+
+    def update(self, p, va, q, tas, f_body, wind) -> tuple[np.ndarray, bool]:
+        c, s, h = float(p @ self.along), float(p @ self.lee), -p[2]
+        if c * self.side > self.half_leg:
+            self.side = -self.side
+        d = self.along * self.side + self.lee * np.clip((self.s_track - s) / 30.0, -1, 1)
+        d /= np.linalg.norm(d)
+        if va @ d < -0.2 * tas:
+            d = -self.lee  # always turn away from the hill
+        high = h > self.h_engage
+        v_ref = max((1.6 if high else 1.1) * self.vc, 1.3 * wind)  # fast enough not to be blown over the back
+        gamma = np.clip(0.04 * (tas - v_ref), -0.5, 0.35)
+        d = d * math.cos(gamma) - np.array([0, 0, math.sin(gamma)])
+        vec, x = self.lua.vec, self.lua.require("ds/geom").q_rotate(self.lua.quat(q), self.lua.vec([1, 0, 0]))
+        lift = self.gd.lift_for_accel(self.gd.dir_accel(vec(d), vec(va), 0.8), x)
+        rates = self.gd.rates_for_lift(lift, self.lua.table({"q": self.lua.quat(q), "tas": tas,
+                                                             "f_body": vec(f_body)}),
+                                       self.lua.table({"roll_tc": 0.25, "kn": 6, "nmax": 3, "lift_min": 0.2}))
+        ready = high and self.side == self.entry_side and abs(c) < 40 and s < 20 and tas > 1.35 * self.vc
+        return np.array(rates[:3]), ready
+
+
+# --- run ---------------------------------------------------------------------------------------------
+def run(link: Link, site: Site, params: dict, T: float = 120.0, h_engage: float = 40.0,
+        csv_path: Path | None = None, log=lambda s: None) -> Result:
+    lua = LuaHost()
+    Fsm = lua.require("ds/fsm")
+    fsm = Fsm.new(lua.table(params), lua.require("ds/site").new(lua.table(site.table()), lua.vec([0, 0, 0])))
+    pilot = Pilot(lua, site, fsm.P.VC, h_engage, fsm.P.DIRN)
+    est, rates = Estimator(), RateLoop()
+    wx = lua.table({"W": site.wind, "dir_from": site.dir_from, "age": 0.0})
+    rows, transitions, loops, err = [], [], [], []
+    t, state, n_loop, sw, crashed = 0.0, 0, 0, 1, False
+    link.frame()
+    link.send("reset")
+    link.frame()  # telemetry from before the relaunch
+    while t < T:
+        batch = link.frame()
+        dt = len(batch) * DT
+        t += dt
+        s = batch[-1]
+        w, f = est.update(batch)
+        p, tas, q = s.p - site.crest, float(np.linalg.norm(s.va)), quat_from_dcm(s.R)
+        if t > 1.0 and s.agl < 0.3:
+            crashed = True
+            log(f"t={t:6.1f} hit the ground")
+            break
+        w_pilot, ready = pilot.update(p, s.va, q, tas, f, float(np.hypot(*(s.v - s.va)[:2])))
+        if state == 0:
+            sw = 2 if ready else 1  # back to mid between engagements, which also clears the latch
+        out = fsm.update(fsm, lua.table({
+            "t": t, "p": lua.vec(p), "v": lua.vec(s.v), "q": lua.quat(q), "f_body": lua.vec(f), "tas": tas,
+            "wx": wx, "sw": sw, "stick": False, "ekf_ok": True, "gps_ok": True, "rc_ok": True, "mode_ok": True,
+            "fence_ok": True, "overrun": False}))
+        if int(out.state) != state:
+            state = int(out.state)
+            transitions.append((t, Fsm.NAMES[state], out.reason))
+            log(f"t={t:6.1f} {Fsm.NAMES[state]} ({out.reason}) h={-p[2]:.0f} m tas={tas:.0f} m/s")
+            if state == 1:
+                n_loop = 0
+        if fsm.last_loop is not None and int(fsm.last_loop.n) != n_loop and state == 2:
+            n_loop = int(fsm.last_loop.n)
+            loops.append({**LuaHost.to_dict(fsm.last_loop), "t": t})
+        w_cmd = np.radians([out.p, out.q, out.r]) if out.engage else w_pilot
+        u = rates.update(np.clip(w_cmd, -5, 5), w, tas, dt)
+        link.sticks(u)
+        lg = LuaHost.to_dict(out.log)
+        if state == 2 and "er" in lg:
+            err.append((lg["er"] ** 2 + lg["en"] ** 2) / lg["R"] ** 2)
+        wind = s.v - s.va
+        rows.append({
+            "t": t, "state": state, "x": p[0], "y": p[1], "h": -p[2], "s": float(p @ pilot.lee), "tas": tas,
+            "gs": float(np.linalg.norm(s.v)), "n": -f[2] / G, "clear": s.agl, "wind": float(np.hypot(*wind[:2])),
+            "wind_n": wind[0], "wind_e": wind[1], "wind_d": wind[2],
+            **{k: lg.get(k, math.nan) for k in ("th", "er", "en", "R", "ncmd")},
+            **dict(zip(("p_cmd", "q_cmd", "r_cmd"), np.degrees(w_cmd))),
+            **dict(zip(("p", "q", "r"), np.degrees(w))), **dict(zip(("ail", "ele", "rud"), u)),
+            **dict(zip(("vn", "ve", "vd"), s.v)), **dict(zip(("q1", "q2", "q3", "q4"), q)),
+            "f_drag": float(-(s.R @ f) @ s.va / tas), "f_lift": float(np.linalg.norm(np.cross(s.R @ f, s.va / tas))),
+        })
+    link.sticks((0, 0, 0))
+    if csv_path and rows:
+        csv_path.parent.mkdir(parents=True, exist_ok=True)
+        with open(csv_path, "w", newline="") as fh:
+            wr = csv.DictWriter(fh, fieldnames=list(rows[0]))
+            wr.writeheader()
+            wr.writerows(rows)
+    ds = [r for r in rows if r["state"]]
+    return Result(rows, transitions, loops, crashed, min((r["clear"] for r in ds), default=math.nan),
+                  max((r["n"] for r in ds), default=0.0), math.sqrt(np.mean(err)) if err else math.nan)
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--data", type=Path, required=True, help="PicaSim data directory (holds SystemSettings/)")
+    ap.add_argument("--scenery", default="MountainsDynamicSoaring3D", help="must match the scenery PicaSim is running")
+    ap.add_argument("--host", default="127.0.0.1")
+    ap.add_argument("--wait", type=float, default=120.0, help="seconds to wait for PicaSim to finish loading")
+    ap.add_argument("--T", type=float, default=120.0)
+    ap.add_argument("--vc", type=float, default=11.6, help="best-glide speed (default: PicaSim's Jart)")
+    ap.add_argument("--ld", type=float, default=22.0)
+    ap.add_argument("--h-engage", type=float, default=40.0, help="height above the crest to engage at, m")
+    ap.add_argument("--set", nargs="*", default=[], help="DS params, e.g. TILT=40 ZOFS=2")
+    ap.add_argument("--csv", type=Path, default=Path("out/picasim.csv"))
+    a = ap.parse_args(argv)
+    params = {"VC": a.vc, "LDMAX": a.ld} | {k.upper(): float(v) for k, v in (kv.split("=") for kv in a.set)}
+    site = load_site(a.data, a.scenery)
+    print(f"site: lee_az {site.lee_az:.0f} deg, wind {site.wind:.0f} m/s from {site.dir_from:.0f} deg")
+    link = Link(a.host, wait=a.wait)
+    try:
+        res = run(link, site, params, a.T, a.h_engage, a.csv, log=lambda s: print(s, flush=True))
+    finally:
+        link.close()
+    print(res.summary())
+    print(f"csv: {a.csv}")
+
+
+if __name__ == "__main__":
+    main()

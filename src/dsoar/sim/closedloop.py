@@ -117,9 +117,13 @@ def fbwa(R: np.ndarray, pitch_trim_deg: float = -4.0) -> np.ndarray:
     return np.array([e_roll, e_pitch * math.cos(roll), -e_pitch * math.sin(roll)])
 
 
+def ridge_wind(sc: Scenario) -> RidgeWind:
+    return RidgeWind(W=sc.W, dir_from=sc.dir_from, lee_az=sc.lee_az, delta0=sc.delta0, k_delta=sc.k_delta,
+                     gust_sigma=sc.gust_sigma, dir_sigma=sc.dir_sigma, seed=sc.seed)
+
+
 def run(sc: Scenario, csv_path: Path | None = None) -> Result:
-    wf = RidgeWind(W=sc.W, dir_from=sc.dir_from, lee_az=sc.lee_az, delta0=sc.delta0, k_delta=sc.k_delta,
-                   gust_sigma=sc.gust_sigma, dir_sigma=sc.dir_sigma, seed=sc.seed)
+    wf = ridge_wind(sc)
     host = LuaHost()
     Site = host.require("ds/site")
     Fsm = host.require("ds/fsm")
@@ -179,7 +183,7 @@ def run(sc: Scenario, csv_path: Path | None = None) -> Result:
             last_state = st
         if fsm.last_loop is not None and int(fsm.last_loop.n) != last_loop_n:
             last_loop_n = int(fsm.last_loop.n)
-            loops.append(LuaHost.to_dict(fsm.last_loop))
+            loops.append({**LuaHost.to_dict(fsm.last_loop), "t": t})
         if out.engage:
             w_cmd = np.radians([out.p, out.q, out.r])
         else:  # base mode stand-in (FBWA-like): level wings, hold a slight nose-down glide attitude
@@ -230,6 +234,10 @@ def main(argv=None):
     ap.add_argument("--ld", type=float, default=20.0)
     ap.add_argument("--set", nargs="*", default=[], help="DS params, e.g. TILT=40 ZOFS=2")
     ap.add_argument("--csv", type=Path, default=Path("out/closedloop.csv"))
+    ap.add_argument("--plot", nargs="?", const="out/closedloop.png", help="save a summary figure (needs dsoar[viz])")
+    ap.add_argument("--show", action="store_true", help="also open the summary figure in a window")
+    ap.add_argument("--animate", nargs="?", const="", help="replay the run; .gif/.mp4 path saves, bare flag opens a window")
+    ap.add_argument("--speed", type=float, default=2.0, help="replay speed for --animate")
     a = ap.parse_args(argv)
     params = {"NMAX": a.nmax}
     for kv in a.set:
@@ -240,6 +248,17 @@ def main(argv=None):
     res = run(sc, a.csv)
     print(res.summary())
     print(f"csv: {a.csv}")
+    if a.plot or a.show or a.animate is not None:
+        from . import viz
+
+        if a.plot or a.show:
+            viz.plot(res, ridge_wind(sc), a.plot, show=a.show, nmax=a.nmax)
+            if a.plot:
+                print(f"plot: {a.plot}")
+        if a.animate is not None:
+            viz.animate(res, ridge_wind(sc), a.animate or None, speed=a.speed)
+            if a.animate:
+                print(f"animation: {a.animate}")
 
 
 if __name__ == "__main__":

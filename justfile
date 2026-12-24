@@ -1,0 +1,51 @@
+# List recipes
+default:
+    @just --list
+
+# Install dependencies, including plotting
+setup:
+    uv sync --extra viz
+
+# Run tests, e.g. `just test tests/test_picasim.py`
+test *args:
+    uv run pytest {{args}}
+
+# Lint
+lint:
+    uv run ruff check .
+
+# Expected loop and airspeed per wind
+plan *args:
+    uv run dsoar-plan {{args}}
+
+# Closed-loop sim, e.g. `just sim --W 10 --T 60`
+sim *args:
+    uv run dsoar-sim {{args}}
+
+# Closed-loop sim with a figure and replay in out/
+plot *args:
+    uv run --extra viz dsoar-sim --plot --animate out/ds.gif {{args}}
+
+# Fly in PicaSim, e.g. `just picasim 14 --T 60` (also reads TURB, GUST, PLANE)
+picasim wind="11" *args:
+    W={{wind}} tools/run_picasim.sh {{args}}
+
+# Same as picasim, without a window
+picasim-headless wind="11" *args:
+    HEADLESS=1 W={{wind}} tools/run_picasim.sh {{args}}
+
+# ArduPilot SITL (needs a built checkout at $AP or external/ardupilot; not yet run end to end)
+sitl wind="10":
+    W={{wind}} tools/run_sitl.sh
+
+# Ground wind bridge, e.g. `just wx --config my.yaml`
+wx *args:
+    uv run dsoar-wx {{args}}
+
+# Survey CSV -> ds_site.lua, e.g. `just site survey.csv --name mysite`
+site *args:
+    uv run dsoar-site {{args}}
+
+# Analyse flight logs
+logs *args:
+    uv run dsoar-logs {{args}}
