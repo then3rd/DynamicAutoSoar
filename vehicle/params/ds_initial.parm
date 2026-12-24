@@ -19,6 +19,8 @@ DS_ZOFS      1.0
 DS_XMARG     15
 # terrain clearance abort, m
 DS_HMARG     8
+# ground-station wind: 0 = not used (default), 1 = required. The DS_W* limits apply only with 1
+DS_WX_USE    0
 DS_WMIN      6
 DS_WMAX      20
 # station -> upper-layer wind factor (fit from F1 logs with dsoar-logs)

@@ -7,7 +7,7 @@
 -- Input snapshot `s` fields:
 --   t (s), p, v (NED m, m/s, rel. EKF origin), q (body->NED quat), f_body (specific force, body m/s^2),
 --   tas (m/s), ekf_ok, gps_ok, rc_ok, mode_ok, fence_ok, overrun (bools), sw (0 low,1 mid,2 high),
---   stick (bool: pilot stick deflection), wx = {W=, dir_from=, age=} or nil
+--   stick (bool: pilot stick deflection), wx = {W=, dir_from=, age=} or nil (ignored unless WX_USE > 0)
 -- Output: { engage=bool, p=, q=, r= (deg/s), state=, reason=, log={...} }
 
 local g3 = require("ds/geom")
@@ -25,7 +25,8 @@ M.DEFAULTS = {
   TILT = 30, ZOFS = 1.0, XOFS = 0, XMARG = 15, DIRN = 1,
   WMIN = 5, WMAX = 25, WK = 1.0, WX_TMO = 5, WX_GRACE = 10, DIR_MAX = 30,
   VMIN_X = 14, VNE = 75, VMAX = 65, HMARG = 6, TPRED = 0.6, EMARG = 4, EDROP = 2, NEGLOOPS = 3,
-  APP = 0.8, CAPL = 12, TAU = 0.35, ROLL_TC = 0.1, KN = 8, LIFTMIN = 0.3,
+  APP = 0.8, CAPL = 12, TAU = 0.35, ROLL_TC = 0.25, KN = 3, LIFTMIN = 0.3,
+  WX_USE = 0, -- 0: fly on onboard sensors only; 1: require and use the ground-station wind
   MAXLOOPS = 0, ECAP = 0.25, EPATH = 0.6, CAPT_TMO = 15, EXIT_H = 12, EXIT_T = 8, ABORT_T = 2,
 }
 
@@ -54,15 +55,28 @@ function M:set_params(params)
   for k, v in pairs(params) do self.P[k] = v end
 end
 
--- wind usable for planning: fresh and in range (applies the station calibration factor WK)
+-- station wind usable for planning: fresh and in range (applies the station calibration factor WK).
+-- With WX_USE = 0 it is always ok and the returned wind is nil.
 function M:wind_status(wx)
   local P = self.P
+  if P.WX_USE <= 0 then return true end
   if not wx then return false, "no wind" end
   if wx.age > P.WX_TMO then return false, "wind stale" end
   local W = wx.W * P.WK
   if W < P.WMIN then return false, "wind low" end
   if W > P.WMAX then return false, "wind high" end
   return true, nil, W
+end
+
+-- New loop plan. Sized for the airspeed the present energy gives at the loop centre height, or the last
+-- loop's mean if higher. The first loop has no history, so it is also sized for the airspeed DS is likely to
+-- reach: from the station wind W if used, else 2.7 Vc (typical over 7-17 m/s wind in simulation).
+function M:replan(s, h_r, W, prev)
+  local P = self.P
+  local v = math.sqrt(s.tas ^ 2 + 2 * G * math.max(h_r - (prev and prev.h_c or P.ZOFS), 0))
+  if prev then v = math.max(v, self.v_loop) elseif not W then v = math.max(v, 2.7 * P.VC) end
+  if W then v = math.max(v, plan.v_expected(W, P.VC, P.LDMAX, P.NPLAN, P.DERATE)) end
+  self.L = plan.make(P, self.site, W and s.wx.dir_from, v, prev, self.zadj)
 end
 
 function M:readiness(s)
@@ -125,11 +139,9 @@ function M:update(s)
     self.ready, self.why = ready, why
     if s.sw == 2 and not self.latched then
       if ready then
-        local W = s.wx.W * P.WK
         self:reset_loop_stats()
-        self.W_plan = W
-        self.v_exp = plan.v_expected(W, P.VC, P.LDMAX, P.NPLAN, P.DERATE)
-        self.L = plan.make(P, self.site, s.wx.dir_from, math.max(s.tas, self.v_exp), nil, 0)
+        local _, _, W = self:wind_status(s.wx)
+        self:replan(s, h_r, W)
         self:goto_state(M.ENTRY, "engage")
       else
         self.latched = true
@@ -141,7 +153,7 @@ function M:update(s)
   end
 
   -- --- safety checks for active states --------------------------------
-  local wx_ok, wx_why = self:wind_status(s.wx)
+  local wx_ok, wx_why, W = self:wind_status(s.wx)
   if wx_ok then self.last_wx_ok = s.t end
   if self.state ~= M.ABORT then
     if clr_pred < P.HMARG or clr < P.HMARG then
@@ -170,7 +182,8 @@ function M:update(s)
   log.th, log.er, log.en, log.R = pr.th, pr.e_r, pr.e_n, L.R
 
   if self.state == M.ENTRY or self.state == M.LOOP then
-    local k = { app = P.APP, L = P.CAPL, tau = P.TAU }
+    -- capture length grows with speed to keep the path loop damped (ratio 0.7) against TAU
+    local k = { app = P.APP, L = math.max(P.CAPL, 2 * P.APP * P.TAU * s.tas), tau = P.TAU }
     a_des, nlim = gd.path_accel(L, pr, s.v, k), P.NMAX
     if self.state == M.ENTRY then
       if math.abs(pr.e_r) < P.ECAP * L.R and math.abs(pr.e_n) < P.ECAP * L.R then
@@ -184,7 +197,7 @@ function M:update(s)
       end
       if s.t - self.t_state > P.CAPT_TMO then self:goto_state(M.EXIT, "capture timeout") end
     else
-      self:loop_bookkeeping(s, pr, h_r, wx_ok)
+      self:loop_bookkeeping(s, pr, h_r, wx_ok, W)
       if math.abs(pr.e_r) > P.EPATH * L.R or math.abs(pr.e_n) > P.EPATH * L.R then
         self:goto_state(M.EXIT, "path error")
       end
@@ -229,23 +242,21 @@ function M:update(s)
 end
 
 -- per-loop statistics, energy trend and re-planning at the top of the loop
-function M:loop_bookkeeping(s, pr, h_r, wx_ok)
+function M:loop_bookkeeping(s, pr, h_r, wx_ok, W)
   local P = self.P
   self.vsum, self.vn = self.vsum + s.tas, self.vn + 1
   local n = -s.f_body.z / G
   if n > self.npk then self.npk = n end
   local prev = self.prev_th or pr.th
   self.prev_th = pr.th
-  -- top of loop: th crosses pi/2 -> re-plan (size from last loop's mean airspeed, wind direction)
+  -- top of loop: th crosses pi/2 -> re-plan
   if prev < math.pi / 2 and pr.th >= math.pi / 2 and self.v_loop and wx_ok then
     if self.v_loop > P.VMAX then
       self.zadj = self.zadj + 1.0
     else
       self.zadj = math.max(self.zadj - 0.5, 0)
     end
-    local W = s.wx.W * P.WK
-    self.v_exp = plan.v_expected(W, P.VC, P.LDMAX, P.NPLAN, P.DERATE)
-    self.L = plan.make(P, self.site, s.wx.dir_from, math.max(self.v_loop, self.v_exp), self.L, self.zadj)
+    self:replan(s, h_r, W, self.L)
   end
   -- loop wrap at th = 0 (climbing upwind crossing)
   if prev > 1.5 * math.pi and pr.th < 0.5 * math.pi then

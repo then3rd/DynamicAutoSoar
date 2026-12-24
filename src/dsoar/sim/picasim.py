@@ -34,6 +34,12 @@ PORT = 7777
 DT = 1.0 / 210.0  # PicaSim's physics step at its default mPhysicsSubsteps = 7
 FLIP = np.array([1.0, -1.0, -1.0])  # PicaSim world/body axes <-> NED/FRD
 AIL, ELE, RUD = 0, 1, 2  # PicaSim channels: + is roll right, nose down, yaw right
+# PicaSim --plane name -> best-glide speed m/s, (L/D)max (fitted to telemetry), rate-loop gain scale
+AIRCRAFT = {
+    "Jart": (11.8, 22, 1), "Spirit26": (12.2, 23, 2), "Tigger": (10.5, 24, 1), "Neoslope": (10.1, 20, 1),
+    "Ahi": (9.3, 19, 1), "Phase6": (10.3, 15.7, 1), "LeFish": (9.9, 17.4, 0.6), "Discus": (11.8, 24, 2),
+    "ASW15": (14.2, 30, 3),
+}
 
 
 # --- link --------------------------------------------------------------------------------------------
@@ -114,10 +120,11 @@ class Estimator:
 
 class RateLoop:
     """Body-rate commands -> sticks. Feed-forward scales with 1/V (steady rate per stick grows with V),
-    feedback with 1/V^2 (so does the control moment); less than that oscillates at loop speeds."""
+    feedback with 1/V^2 (so does the control moment); less than that oscillates at loop speeds.
+    `gain` stands in for the per-airframe autotune: larger models need more surface per deg/s."""
 
-    def __init__(self, ff=(5.0, 5.0, 5.0), kp=(50.0, 60.0, 40.0), ki=(120.0, 350.0, 0.0)):
-        self.ff, self.kp, self.ki = np.array(ff), np.array(kp), np.array(ki)
+    def __init__(self, gain: float = 1.0, ff=(5.0, 5.0, 5.0), kp=(50.0, 100.0, 120.0), ki=(120.0, 350.0, 0.0)):
+        self.ff, self.kp, self.ki = gain * np.array(ff), gain * np.array(kp), gain * np.array(ki)
         self.i = np.zeros(3)
 
     def update(self, w_cmd, w, tas: float, dt: float) -> np.ndarray:
@@ -224,18 +231,18 @@ class Pilot:
 
 # --- run ---------------------------------------------------------------------------------------------
 def run(link: Link, site: Site, params: dict, T: float = 120.0, h_engage: float = 40.0,
-        csv_path: Path | None = None, log=lambda s: None) -> Result:
+        csv_path: Path | None = None, log=lambda s: None, gain: float = 1.0) -> Result:
     lua = LuaHost()
     Fsm = lua.require("ds/fsm")
     fsm = Fsm.new(lua.table(params), lua.require("ds/site").new(lua.table(site.table()), lua.vec([0, 0, 0])))
     pilot = Pilot(lua, site, fsm.P.VC, h_engage, fsm.P.DIRN)
-    est, rates = Estimator(), RateLoop()
-    wx = lua.table({"W": site.wind, "dir_from": site.dir_from, "age": 0.0})
+    est, rates = Estimator(), RateLoop(gain)
     rows, transitions, loops, err = [], [], [], []
     t, state, n_loop, sw, crashed = 0.0, 0, 0, 1, False
     link.frame()
     link.send("reset")
     link.frame()  # telemetry from before the relaunch
+    log(f"flying: climbing to {h_engage:.0f} m, then DS (nothing more is printed until it engages)")
     while t < T:
         batch = link.frame()
         dt = len(batch) * DT
@@ -252,7 +259,7 @@ def run(link: Link, site: Site, params: dict, T: float = 120.0, h_engage: float 
             sw = 2 if ready else 1  # back to mid between engagements, which also clears the latch
         out = fsm.update(fsm, lua.table({
             "t": t, "p": lua.vec(p), "v": lua.vec(s.v), "q": lua.quat(q), "f_body": lua.vec(f), "tas": tas,
-            "wx": wx, "sw": sw, "stick": False, "ekf_ok": True, "gps_ok": True, "rc_ok": True, "mode_ok": True,
+            "sw": sw, "stick": False, "ekf_ok": True, "gps_ok": True, "rc_ok": True, "mode_ok": True,
             "fence_ok": True, "overrun": False}))
         if int(out.state) != state:
             state = int(out.state)
@@ -292,6 +299,18 @@ def run(link: Link, site: Site, params: dict, T: float = 120.0, h_engage: float 
                   max((r["n"] for r in ds), default=0.0), math.sqrt(np.mean(err)) if err else math.nan)
 
 
+def wobble(rows: list) -> dict:
+    """RMS body rates (deg/s) above ~1 Hz while looping: the loop itself is slower than that."""
+    t = np.array([r["t"] for r in rows])
+    ts = np.arange(t[0], t[-1], 0.01)
+    on = np.interp(ts, t, [r["state"] == 2 for r in rows]) > 0.99
+    k = np.hanning(83) / np.hanning(83).sum()
+    if len(ts) < len(k) or not on.any():
+        return {}
+    x = {a: np.interp(ts, t, [r[a] for r in rows]) for a in "pqr"}
+    return {a: float((y - np.convolve(y, k, "same"))[on].std()) for a, y in x.items()}
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--data", type=Path, required=True, help="PicaSim data directory (holds SystemSettings/)")
@@ -299,21 +318,27 @@ def main(argv=None):
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--wait", type=float, default=120.0, help="seconds to wait for PicaSim to finish loading")
     ap.add_argument("--T", type=float, default=120.0)
-    ap.add_argument("--vc", type=float, default=11.6, help="best-glide speed (default: PicaSim's Jart)")
-    ap.add_argument("--ld", type=float, default=22.0)
+    ap.add_argument("--plane", default="Jart", help=f"aircraft PicaSim is running; known: {', '.join(AIRCRAFT)}")
+    ap.add_argument("--vc", type=float, help="best-glide speed (default: from --plane)")
+    ap.add_argument("--ld", type=float, help="best L/D (default: from --plane)")
+    ap.add_argument("--gain", type=float, help="rate-loop gain scale (default: from --plane)")
     ap.add_argument("--h-engage", type=float, default=40.0, help="height above the crest to engage at, m")
     ap.add_argument("--set", nargs="*", default=[], help="DS params, e.g. TILT=40 ZOFS=2")
     ap.add_argument("--csv", type=Path, default=Path("out/picasim.csv"))
     a = ap.parse_args(argv)
-    params = {"VC": a.vc, "LDMAX": a.ld} | {k.upper(): float(v) for k, v in (kv.split("=") for kv in a.set)}
+    if a.plane not in AIRCRAFT and None in (a.vc, a.ld):
+        ap.error(f"unknown plane {a.plane}: give --vc and --ld")
+    vc, ld, gain = (d if x is None else x for x, d in zip((a.vc, a.ld, a.gain), AIRCRAFT.get(a.plane, (0, 0, 1))))
+    params = {"VC": vc, "LDMAX": ld, "VMIN_X": 0.875 * vc} | {k.upper(): float(v) for k, v in (kv.split("=") for kv in a.set)}
     site = load_site(a.data, a.scenery)
     print(f"site: lee_az {site.lee_az:.0f} deg, wind {site.wind:.0f} m/s from {site.dir_from:.0f} deg")
     link = Link(a.host, wait=a.wait)
     try:
-        res = run(link, site, params, a.T, a.h_engage, a.csv, log=lambda s: print(s, flush=True))
+        res = run(link, site, params, a.T, a.h_engage, a.csv, log=lambda s: print(s, flush=True), gain=gain)
     finally:
         link.close()
     print(res.summary())
+    print("wobble (RMS above ~1 Hz, deg/s): " + " ".join(f"{k}={x:.1f}" for k, x in wobble(res.rows).items()))
     print(f"csv: {a.csv}")
 
 

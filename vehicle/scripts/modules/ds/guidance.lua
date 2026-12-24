@@ -88,7 +88,8 @@ function M.rates_for_lift(fl, s, k)
   local phi_e = 0
   if fmag > k.lift_min * G then
     phi_e = math.atan(fb.y, -fb.z)
-    p_cmd = phi_e / k.roll_tc
+    -- the direction of a small lift vector is mostly noise: fade roll in between 1 and 3 x lift_min
+    p_cmd = phi_e / k.roll_tc * math.min((fmag / G - k.lift_min) / (2 * k.lift_min), 1)
   end
   -- lift to generate along body -z, only as much as the lift vector is aligned
   local along = fmag * math.max(math.cos(phi_e), 0)

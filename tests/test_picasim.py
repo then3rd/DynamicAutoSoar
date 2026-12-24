@@ -127,3 +127,4 @@ def test_closed_loop_over_protocol():
     assert "LOOP" in [n for _, n, _ in res.transitions]
     assert res.n_loops >= 3
     assert res.rms_path < 0.08
+    assert ps.wobble(res.rows)["p"] < 25

@@ -1,4 +1,4 @@
--- ds/plan.lua: place and size the loop from the ground-station wind, the site and the parameters.
+-- ds/plan.lua: place and size the loop from the airspeed, the site and (optionally) the ground-station wind.
 -- New plans are rate-limited against the previous one so the loop never jumps under the aircraft.
 
 local g3 = require("ds/geom")
@@ -39,13 +39,15 @@ function M.v_expected(W, vc, ld, nplan, derate)
   return 0.5 * (lo + hi)
 end
 
--- P: parameter table, site: ds/site object, wind_from: deg, v_est: mean airspeed m/s,
+-- P: parameter table, site: ds/site object, wind_from: deg or nil (crest normal), v_est: mean airspeed m/s,
 -- prev: previous plan or nil, zadj: governor height adjustment m
 function M.make(P, site, wind_from, v_est, prev, zadj)
-  local az = M.loop_azimuth(wind_from, site.lee_az, P.DIR_MAX)
+  local az = wind_from and M.loop_azimuth(wind_from, site.lee_az, P.DIR_MAX) or site.lee_az
   local R = gd.plan_radius(v_est, P.VC, P.NPLAN, P.RMIN, P.RMAX)
   if prev then
-    R = g3.clamp(R, prev.R * (1 - P.RSTEP), prev.R * (1 + P.RSTEP))
+    -- grow faster than shrink: a loop too small for the airspeed runs into the load limit. The top of the
+    -- circle, where plans change, only moves up by dR*sin(tilt).
+    R = g3.clamp(R, prev.R * (1 - P.RSTEP), prev.R * (1 + 3 * P.RSTEP))
     az = (prev.az + g3.clamp(ang_diff(az, prev.az), -P.AZSTEP, P.AZSTEP)) % 360
   end
   local tilt = math.rad(P.TILT)

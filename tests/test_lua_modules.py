@@ -102,6 +102,21 @@ def test_rates_level_flight_is_zero(host):
     assert along == pytest.approx(9.80665)
 
 
+def test_no_wind_plan_uses_crest_normal(host):
+    plan, Site, Fsm = host.require("ds/plan"), host.require("ds/site"), host.require("ds/fsm")
+    s = Site.new(host.table({"lee_az": 70, "profile": [[-50, -30], [0, 0], [200, -200]]}), host.vec([0, 0, 0]))
+    assert plan.make(Fsm.new(host.table({}), s).P, s, None, 35, None, 0).az == pytest.approx(70)
+
+
+def test_roll_fades_out_at_low_lift(host):
+    gd = host.require("ds/guidance")
+    s = host.table({"q": host.quat([1, 0, 0, 0]), "tas": 30, "f_body": host.vec([0, 0, -9.8])})
+    k = host.table({"roll_tc": 0.25, "kn": 3, "nmax": 6, "lift_min": 0.3})
+    p = [gd.rates_for_lift(host.vec([0, g * 9.80665, 0]), s, k)[0] for g in (0.2, 0.6, 1.0, 3.0)]
+    full = math.pi / 2 / 0.25
+    assert p == pytest.approx([0, full / 2, full, full])
+
+
 def test_rates_roll_toward_lift(host):
     gd = host.require("ds/guidance")
     q = host.quat([1, 0, 0, 0])  # level, heading north

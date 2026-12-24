@@ -5,7 +5,7 @@ Each step is gated on a log review of the previous one. Never skip a step. Raise
 ## Site and ground setup (every session)
 - [ ] **Site:** nobody in the lee or downwind zone. Visual line of sight. Local rules and permissions in place.
 - [ ] **Survey:** `ds_site.lua` matches today's site. If the crest point or lee profile was resurveyed, regenerate it with `dsoar-site`.
-- [ ] **Wind station:**
+- [ ] **Wind station** (only with `DS_WX_USE 1`; otherwise check the wind by hand, the script does not):
   - [ ] Mast 2–3 m on the crest.
   - [ ] North mark aligned, or `mast_offset_deg` set.
   - [ ] Bridge shows `OK`, ≥ 2 Hz, with acks and RTT < 300 ms.
@@ -15,7 +15,7 @@ Each step is gated on a log review of the previous one. Never skip a step. Raise
 
 ## Preflight (every flight)
 - [ ] GCS shows "DS: site <name>, crest NED …" and the crest NED looks plausible.
-- [ ] `DS_WAGE` < 1 s. `DS_RDY` = 1 when the aircraft is above the crest, upwind, in FBWA.
+- [ ] `DS_WAGE` < 1 s (only with `DS_WX_USE 1`). `DS_RDY` = 1 when the aircraft is above the crest, upwind, in FBWA.
 - [ ] **Override drill:** each of the following releases control and the GCS shows "DS: released (…)":
   - DS switch high → low,
   - a mode change,
@@ -40,5 +40,5 @@ Each step is gated on a log review of the previous one. Never skip a step. Raise
 | `slow` / `vne` | Airspeed outside `VMIN_X` / `VNE`. Too little wind, or a gust. |
 | `energy falling` / `energy reserve` | The shear is too weak for this loop. Check `ZOFS` (loop not centred on the layer) and the wind. |
 | `path error` | Tracking lost. Check gains, servo authority, and turbulence. |
-| `wind` / `wind stale` / `wind low` / `wind high` | Station or link problem, or the wind out of range. |
+| `wind` / `wind stale` / `wind low` / `wind high` | Only with `DS_WX_USE 1`: station or link problem, or the wind out of range. |
 | `ekf` / `gps` / `rc` / `fence` / `overrun` | System health. Overrun means the script is running late, so check CPU load and `RATE_HZ`. |

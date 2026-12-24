@@ -83,7 +83,7 @@ def initial_state(sc: Scenario, host: LuaHost, fsm_params, site, wf: RidgeWind):
     if sc.start == "top":
         plan = host.require("ds/plan")
         _, wdir = station(wf, sc.mast_h)
-        L = plan.make(fsm_params, site, wdir, v0, None, 0)
+        L = plan.make(fsm_params, site, wdir if fsm_params.WX_USE > 0 else None, v0, None, 0)
         gd = host.require("ds/guidance")
         p = np.array([gd.point(L, math.pi / 2)[k] for k in "xyz"])
         e1 = np.array([L.e1[k] for k in "xyz"])
@@ -173,8 +173,9 @@ def run(sc: Scenario, csv_path: Path | None = None) -> Result:
         s = {
             "t": t, "p": host.vec(sens["p"]), "v": host.vec(sens["v"]), "q": host.quat(sens["q"]),
             "f_body": host.vec(sens["f_body"]), "tas": sens["tas"],
-            "wx": host.table({"W": wx_last[0], "dir_from": wx_last[1], "age": wx_age}),
         }
+        if full_params.WX_USE > 0:  # ground-station wind is a later-stage option
+            s["wx"] = host.table({"W": wx_last[0], "dir_from": wx_last[1], "age": wx_age})
         s.update(flags)
         out = fsm.update(fsm, host.table(s))
         st = int(out.state)

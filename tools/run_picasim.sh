@@ -8,6 +8,9 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 PS="$ROOT/external/picasim"
 W="${W:-11}"; TURB="${TURB:-1}"; GUST="${GUST:-0}"; PLANE="${PLANE:-Jart}"
+if ss -Hltnp "sport = :7777" | grep .; then
+  echo "port 7777 is taken (above), probably by a leftover PicaSim: stop it first" >&2; exit 1
+fi
 cd "$PS"
 if [ ! -d squashfs-root ]; then
   chmod +x PicaSim-*.AppImage
@@ -29,6 +32,7 @@ LAUNCH=()
 [ -n "${HEADLESS:-}" ] && LAUNCH=(xvfb-run -a -s "-screen 0 800x600x24")
 mkdir -p "$ROOT/out"
 setsid "${LAUNCH[@]}" ./squashfs-root/AppRun --plane "$PLANE" --scenery dsoar > "$ROOT/out/picasim.log" 2>&1 & pid=$!
-trap 'kill -- -$pid 2>/dev/null; sleep 1; kill -9 -- -$pid 2>/dev/null || true' EXIT
+# ignore a second Ctrl-C here: PicaSim survives the first kill and would keep the port
+trap 'trap "" INT; kill -- -$pid 2>/dev/null; sleep 1; kill -9 -- -$pid 2>/dev/null || true' EXIT
 cd "$ROOT"
-uv run dsoar-picasim --data "$DATA" --scenery dsoar "$@"
+uv run dsoar-picasim --data "$DATA" --scenery dsoar --plane "$PLANE" "$@"

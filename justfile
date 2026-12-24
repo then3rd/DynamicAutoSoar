@@ -34,6 +34,15 @@ picasim wind="11" *args:
 picasim-headless wind="11" *args:
     HEADLESS=1 W={{wind}} tools/run_picasim.sh {{args}}
 
+# Fly every known aircraft in PicaSim, one after another, e.g. `just fleet 11 --T 60` (HEADLESS=1 for no window)
+fleet wind="11" *args:
+    #!/usr/bin/env bash
+    trap 'exit 130' INT
+    for p in $(uv run python -c "from dsoar.sim.picasim import AIRCRAFT; print(*AIRCRAFT)"); do
+      echo "== $p"
+      PLANE=$p W={{wind}} tools/run_picasim.sh --csv out/fleet_$p.csv {{args}} || true
+    done
+
 # ArduPilot SITL (needs a built checkout at $AP or external/ardupilot; not yet run end to end)
 sitl wind="10":
     W={{wind}} tools/run_sitl.sh

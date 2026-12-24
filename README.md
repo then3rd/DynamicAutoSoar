@@ -1,7 +1,8 @@
 # DynamicAutoSoar
 
 Autonomous **leeside dynamic soaring** for an RC glider on stock **ArduPlane 4.7** firmware, with an onboard
-Lua controller. A wind station on the ridge crest sends wind speed and direction to the aircraft.
+Lua controller. It flies on onboard sensors only. A wind station on the ridge crest is an optional later
+stage, off by default (`DS_WX_USE 0`).
 
 The glider flies near-circular loops in a plane tilted up toward the wind. Each loop crosses the
 shear layer that separates from the crest twice:
@@ -11,6 +12,7 @@ shear layer that separates from the crest twice:
 Each crossing adds airspeed (Rayleigh cycle; Richardson 2012, `Dynamic soaring.pdf`).
 
 ```
+ (optional, DS_WX_USE 1)
  ground station ──RS485/UDP──> dsoar-wx bridge ──MAVLink COMMAND_LONG 31010 (2 Hz)──> ArduPlane
    (crest mast)                 filter: W10, dir, gust, W60, σ                         ds_soar.lua
                                                                                          └ modules/ds/*  (pure Lua)
@@ -36,12 +38,13 @@ Each crossing adds airspeed (Rayleigh cycle; Richardson 2012, `Dynamic soaring.p
 ## Quick start
 ```bash
 uv sync
-uv run pytest                      # 71 tests: paper tables, Lua modules, closed loop, glue, bridge, 6DOF, tools
+uv run pytest                      # tests: paper tables, Lua modules, closed loop, glue, bridge, 6DOF, tools
 uv run dsoar-plan --vc 16 --ld 20 --nmax 6           # what loop/airspeed to expect per wind
 uv run dsoar-sim --W 10 --T 60                       # closed-loop DS with the vehicle Lua; CSV in out/
 uv run dsoar-sim --W 10 --gust 0.15 --dir-sigma 10   # gusty
 uv sync --extra viz && uv run dsoar-sim --W 10 --T 30 --plot --animate out/ds.gif   # figure + replay
 W=11 tools/run_picasim.sh --T 120  # same Lua in PicaSim; put its Linux AppImage in external/picasim first
+just fleet 11 --T 60               # every aircraft in picasim.py AIRCRAFT, with a wobble score each
 tools/fetch_ap_lua.sh              # re-vendor MAVLink Lua modules for the firmware tag (Plane-4.7.3)
 ```
 Sample result: 10 m/s wind, a glider with Vc 16 m/s and L/D 20, 6 g limit.
@@ -57,7 +60,7 @@ Sample result: 10 m/s wind, a glider with Vc 16 m/s and L/D 20, 6 g limit.
    - `vehicle/scripts/modules/` → `APM/scripts/modules/`
    - the site file from `dsoar-site survey.csv --name mysite` → `APM/scripts/modules/ds_site.lua`
 3. Assign a 3-position switch to `RCx_OPTION 300`.
-4. Ground: `dsoar-wx --config my.yaml`. `uplink.url` points at mavlink-router or the MAVProxy `--out`.
+4. Optional, later stage: the wind station. Set `DS_WX_USE 1` and run `dsoar-wx --config my.yaml`. `uplink.url` points at mavlink-router or the MAVProxy `--out`.
    The bridge uses its own sysid (252) and sends no heartbeat.
 
 How engagement and release work:

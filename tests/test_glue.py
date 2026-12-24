@@ -6,14 +6,15 @@ from dsoar.sim.closedloop import Scenario
 from dsoar.sim.gluesim import run_glue
 
 
-@pytest.fixture(scope="module")
-def nominal(tmp_path_factory):
-    return run_glue(Scenario(W=10, T=30), tmp_path_factory.mktemp("site"),
-                    events=[(2.0, "sw", 2), (25.0, "mode", 6)])
+@pytest.fixture(scope="module", params=[0, 1], ids=["no_station", "station"])
+def nominal(request, tmp_path_factory):
+    use = request.param
+    return use, run_glue(Scenario(W=10, T=26), tmp_path_factory.mktemp("site"), wx_period=0.5 if use else None,
+                         events=[(0.0, "param:DS_WX_USE", use), (2.0, "sw", 2), (25.0, "mode", 6)])
 
 
 def test_engages_loops_and_releases_on_mode_change(nominal):
-    r = nominal
+    _, r = nominal
     assert not r.crashed
     assert "DS: LOOP (captured)" in r.texts
     assert r.enable_calls == [5, 255]  # took control in FBWA, released once
@@ -22,15 +23,19 @@ def test_engages_loops_and_releases_on_mode_change(nominal):
 
 
 def test_wind_messages_decoded_and_acked(nominal):
-    r = nominal
-    assert r.logs["DSWX"] == len(r.acks) >= 55
+    use, r = nominal
+    if not use:
+        assert "DSWX" not in r.logs and r.acks == []
+        return
+    assert r.logs["DSWX"] == len(r.acks) >= 50
     assert all(cmd == 31010 and res == 0 for cmd, res, _ in r.acks)
     seqs = [s for *_, s in r.acks]
     assert seqs == sorted(seqs) and seqs[0] == 1
 
 
 def test_unhealthy_station_rejected_no_engage(tmp_path):
-    r = run_glue(Scenario(W=10, T=5), tmp_path, events=[(2.0, "sw", 2)], wx_flags=0.0)
+    r = run_glue(Scenario(W=10, T=5), tmp_path, wx_period=0.5, wx_flags=0.0,
+                 events=[(0.0, "param:DS_WX_USE", 1), (2.0, "sw", 2)])
     assert all(res == 2 for _, res, _ in r.acks)  # MAV_RESULT_DENIED
     assert r.enable_calls == []
     assert any("not ready: no wind" in t for t in r.texts)

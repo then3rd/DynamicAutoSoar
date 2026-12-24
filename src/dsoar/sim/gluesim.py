@@ -1,5 +1,5 @@
 """Run the real vehicle script (vehicle/scripts/ds_soar.lua) on mocked ArduPilot bindings against the glider
-simulator, with ground-station wind delivered as encoded MAVLink COMMAND_LONG messages. This exercises the
+simulator, optionally with ground-station wind (`wx_period`) delivered as encoded MAVLink COMMAND_LONG messages. This exercises the
 glue: param table, site/origin handling, MAVLink decode + ACK, engagement and release, logging."""
 
 from __future__ import annotations
@@ -44,7 +44,7 @@ class GlueRun:
     states: list = field(default_factory=list)
 
 
-def run_glue(sc: Scenario, site_dir: Path, events=(), wx_period: float = 0.5, with_site: bool = True,
+def run_glue(sc: Scenario, site_dir: Path, events=(), wx_period: float | None = None, with_site: bool = True,
              wx_flags: float = 1.0) -> GlueRun:
     wf = RidgeWind(W=sc.W, dir_from=sc.dir_from, lee_az=sc.lee_az, delta0=sc.delta0, seed=sc.seed)
     origin = {"lat": 35.0, "lon": -118.0, "alt": 1000.0}
@@ -87,7 +87,7 @@ def run_glue(sc: Scenario, site_dir: Path, events=(), wx_period: float = 0.5, wi
         for k, arr in (("pos", s["p"]), ("vel", s["v"]), ("quat", s["q"]), ("accel", s["f_body"])):
             SIM[k] = lua.table(list(map(float, arr)))
         SIM.eas = float(s["tas"])
-        if t >= next_wx:
+        if wx_period and t >= next_wx:
             next_wx += wx_period
             spd, d = station(wf, sc.mast_h)
             seq += 1
