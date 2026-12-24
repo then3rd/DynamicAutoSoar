@@ -4,4 +4,12 @@ DS_GPS_MIN   3
 DS_MODE      2
 DS_MAXLOOPS  0
 # SITL has no ds_site survey error; keep default margins
-SCHED_LOOP_RATE 50
+# the Python physics runs about 400 steps per second: this keeps SITL near real time
+SIM_RATE_HZ  400
+SCHED_LOOP_RATE 200
+# rate-loop feed-forward for the 6DOF model (glider6dof.Airframe6): 45 deg / steady rate at full surface, 15 m/s
+RLL_RATE_FF  0.30
+PTCH_RATE_FF 0.41
+# altitude fence only: SITL has no polygon loaded, and arming needs a usable fence
+FENCE_TYPE   1
+FENCE_ALT_MAX 300

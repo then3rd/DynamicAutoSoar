@@ -45,6 +45,7 @@ uv run dsoar-sim --W 10 --gust 0.15 --dir-sigma 10   # gusty
 uv sync --extra viz && uv run dsoar-sim --W 10 --T 30 --plot --animate out/ds.gif   # figure + replay
 W=11 tools/run_picasim.sh --T 120  # same Lua in PicaSim; put its Linux AppImage in external/picasim first
 just fleet 11 --T 60               # every aircraft in picasim.py AIRCRAFT, with a wobble score each
+HEADLESS=1 tools/run_sitl.sh       # ArduPlane SITL; needs a built ArduPilot in external/ardupilot, see the script
 tools/fetch_ap_lua.sh              # re-vendor MAVLink Lua modules for the firmware tag (Plane-4.7.3)
 ```
 Sample result: 10 m/s wind, a glider with Vc 16 m/s and L/D 20, 6 g limit.
@@ -75,13 +76,12 @@ How engagement and release work:
 | P2 closed-loop guidance | done: sustained loops, all exit/abort paths tested |
 | Vehicle glue | done, tested on mocked bindings (incl. MAVLink decode/ACK, shadow mode, missing site) |
 | P4 bridge | done, tested end-to-end over UDP MAVLink |
-| P3 SITL | 6DOF and JSON backend done and unit-tested; **ArduPilot SITL build/run pending** (`tools/run_sitl.sh`) |
+| P3 SITL | done: ArduPlane 4.7.3 flies the real `ds_soar.lua` on the 6DOF physics, 6 loops at ~41 m/s in 10 m/s wind (`tools/run_sitl.sh`, `uv run pytest -m sitl`) |
 | P5 bench/HIL, P6 field ladder | not started. See [field checklist](docs/field-checklist.md) |
 
 Unverified, to settle in SITL, bench or field testing:
-- Plane with the JSON backend end to end.
 - The Lua update rate on an H7.
 - u-blox RTK under high g.
-- EKF behaviour in strong shear.
+- EKF behaviour in strong shear (fine in SITL at 10 m/s wind, not tried stronger).
 - Flaps/crow under scripted control.
 - The output rate of the chosen anemometer.

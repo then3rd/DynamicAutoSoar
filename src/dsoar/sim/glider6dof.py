@@ -87,6 +87,7 @@ class Glider6:
         self.t = 0.0
         self.thr = 0.0
         self.last = {}
+        self.f_contact = None  # NED specific force while touching the ground, which accelerometers feel
 
     # ---------------------------------------------------------------------------------------
     def _forces(self, x, d, thr):
@@ -194,17 +195,19 @@ class Glider6:
 
     @staticmethod
     def pwm_to_cmd(pwm, af: Airframe6, chan=(0, 1, 3), thr_chan=2):
-        """ArduPlane defaults: SERVO1 aileron, SERVO2 elevator, SERVO3 throttle, SERVO4 rudder."""
+        """ArduPlane defaults: SERVO1 aileron, SERVO2 elevator, SERVO3 throttle, SERVO4 rudder.
+        High elevator PWM is nose up; a positive elevator deflection here is trailing edge down."""
         def norm(us):
             return max(-1.0, min(1.0, (us - 1500) / 400.0)) if us else 0.0
 
-        d = np.radians([norm(pwm[chan[0]]) * af.defl_max_deg[0], norm(pwm[chan[1]]) * af.defl_max_deg[1],
+        d = np.radians([norm(pwm[chan[0]]) * af.defl_max_deg[0], -norm(pwm[chan[1]]) * af.defl_max_deg[1],
                         norm(pwm[chan[2]]) * af.defl_max_deg[2]])
         thr = max(0.0, min(1.0, (pwm[thr_chan] - 1000) / 1000.0)) if pwm[thr_chan] else 0.0
         return d, thr
 
     def step(self, dt: float, d_cmd, thr: float = 0.0, ground=None) -> None:
         x = self.x
+        v0 = x[3:6].copy()
         k1 = self.deriv(x, d_cmd, thr)
         k2 = self.deriv(x + 0.5 * dt * k1, d_cmd, thr)
         k3 = self.deriv(x + 0.5 * dt * k2, d_cmd, thr)
@@ -214,9 +217,11 @@ class Glider6:
         self.thr = thr
         self.t += dt
         if ground is not None:
-            self._ground(ground)
+            self.f_contact = None
+            if self._ground(ground):
+                self.f_contact = (self.x[3:6] - v0) / dt - np.array([0.0, 0.0, G])
 
-    def _ground(self, terrain_h) -> None:
+    def _ground(self, terrain_h) -> bool:
         """Crude ground contact: no penetration, strong friction, attitude relaxes level."""
         h_g = terrain_h(self.x[0:3])
         if -self.x[2] < h_g:
@@ -225,8 +230,11 @@ class Glider6:
                 self.x[5] = 0.0
             self.x[3:5] *= 0.9
             self.x[10:13] *= 0.5
+            return True
+        return False
 
     def sensors(self) -> dict:
         R, F, _, wind, _, Vc, alpha, beta = self._forces(self.x, self.x[13:16], self.thr)
+        f_body = F / self.af.mass if self.f_contact is None else self.f_contact @ R
         return {"p": self.x[0:3].copy(), "v": self.x[3:6].copy(), "q": self.x[6:10].copy(), "gyro": self.x[10:13].copy(),
-                "accel_body": F / self.af.mass, "tas": Vc, "alpha": alpha, "beta": beta, "R": R, "wind": wind[0]}
+                "accel_body": f_body, "tas": Vc, "alpha": alpha, "beta": beta, "R": R, "wind": wind[0]}

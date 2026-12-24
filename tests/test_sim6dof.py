@@ -76,7 +76,18 @@ def test_json_backend_protocol():
     assert d["timestamp"] == pytest.approx(1.0)
     # resting on the crest: stays on the ground, gravity reaction ~ 1 g up in body z
     assert abs(d["velocity"][2]) < 0.5
+    assert d["imu"]["accel_body"][2] == pytest.approx(-9.8, abs=0.5)
     # SITL restart (frame count goes backwards) resets time
     d = json.loads(be.handle(struct.pack(FMT16, MAGIC16, 400, 1, *pwm)).decode())
     assert d["timestamp"] == pytest.approx(1 / 400)
     assert be.handle(b"garbage") is None
+
+
+def test_servo_pwm_signs_and_takeoff():
+    # ArduPlane: high elevator PWM is nose up
+    d, thr = Glider6.pwm_to_cmd([1500, 1700, 2000, 1500], Airframe6())
+    assert d[1] < 0 and thr == 1.0
+    be = Backend(RidgeWind(W=10))
+    for c in range(1200):
+        be.handle(struct.pack(FMT16, MAGIC16, 400, c, 1500, 1500, 2000, *[1500] * 13))
+    assert np.linalg.norm(be.g.x[3:6]) > 10  # full throttle gets it off the ground

@@ -43,7 +43,7 @@ fleet wind="11" *args:
       PLANE=$p W={{wind}} tools/run_picasim.sh --csv out/fleet_$p.csv {{args}} || true
     done
 
-# ArduPilot SITL (needs a built checkout at $AP or external/ardupilot; not yet run end to end)
+# ArduPilot SITL with MAVProxy, HEADLESS=1 for none (needs a built checkout at $AP or external/ardupilot)
 sitl wind="10":
     W={{wind}} tools/run_sitl.sh
 
