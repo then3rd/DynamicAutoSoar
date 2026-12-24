@@ -17,6 +17,7 @@ import numpy as np
 
 from .glider import G, Glider, GliderParams, quat_from_dcm
 from .luahost import LuaHost
+from .sensors import SensorModel
 from .windfield import RidgeWind
 
 
@@ -40,6 +41,7 @@ class Scenario:
     glider: GliderParams = field(default_factory=GliderParams)
     events: list = field(default_factory=list)
     site_offset: float = 0.0  # survey error: surveyed terrain is this much higher than the real terrain
+    noise: float = 0.0  # sensor error scale (sensors.py): 0 = ideal, 1 = realistic
 
 
 @dataclass
@@ -127,6 +129,7 @@ def run(sc: Scenario, csv_path: Path | None = None) -> Result:
     host = LuaHost()
     Site = host.require("ds/site")
     Fsm = host.require("ds/fsm")
+    gd = host.require("ds/guidance")
     site = Site.new(host.table(site_table(wf, sc.site_offset)), host.vec([0, 0, 0]))
     params = {"VC": sc.glider.vc, "LDMAX": sc.glider.ld}
     params.update(sc.params)
@@ -147,6 +150,7 @@ def run(sc: Scenario, csv_path: Path | None = None) -> Result:
     last_state, last_loop_n = None, 0
     crashed, min_clear, peak_n = False, math.inf, 0.0
     path_err = []
+    sensors = SensorModel(sc.noise, dt, sc.seed)
 
     nsteps = int(sc.T * sc.ctrl_hz)
     for i in range(nsteps):
@@ -165,14 +169,15 @@ def run(sc: Scenario, csv_path: Path | None = None) -> Result:
             else:
                 flags[name] = val
         wf.step(dt)
-        sens = gl.sensors()
+        sens = gl.sensors()  # truth: physics and metrics
+        meas = sensors.apply(sens)  # what the controller sees
         if not wx_frozen or wx_last is None:
             wx_last, wx_age = station(wf, sc.mast_h), 0.0
         else:
             wx_age += dt
         s = {
-            "t": t, "p": host.vec(sens["p"]), "v": host.vec(sens["v"]), "q": host.quat(sens["q"]),
-            "f_body": host.vec(sens["f_body"]), "tas": sens["tas"],
+            "t": t, "p": host.vec(meas["p"]), "v": host.vec(meas["v"]), "q": host.quat(meas["q"]),
+            "f_body": host.vec(meas["f_body"]), "tas": meas["tas"],
         }
         if full_params.WX_USE > 0:  # ground-station wind is a later-stage option
             s["wx"] = host.table({"W": wx_last[0], "dir_from": wx_last[1], "age": wx_age})
@@ -188,8 +193,11 @@ def run(sc: Scenario, csv_path: Path | None = None) -> Result:
         if out.engage:
             w_cmd = np.radians([out.p, out.q, out.r])
         else:  # base mode stand-in (FBWA-like): level wings, hold a slight nose-down glide attitude
-            w_cmd = fbwa(sens["R"])
+            w_cmd = fbwa(meas["R"])
         lg = LuaHost.to_dict(out.log)
+        if sc.noise and "er" in lg:  # the Lua logs the path error it perceives: report the true one
+            pr = gd.project(fsm.L, host.vec(sens["p"]), host.vec(sens["v"]))
+            lg.update(th=pr.th, er=pr.e_r, en=pr.e_n, R=fsm.L.R)
         clr = float(wf.above_ground(sens["p"]))
         min_clear = min(min_clear, clr)
         peak_n = max(peak_n, sens["n"])
@@ -229,6 +237,7 @@ def main(argv=None):
     ap.add_argument("--gust", type=float, default=0.0, help="gust sigma, fraction of W")
     ap.add_argument("--dir-sigma", type=float, default=0.0)
     ap.add_argument("--dir-from", type=float, default=270.0)
+    ap.add_argument("--noise", type=float, default=0.0, help="sensor error scale: 0 ideal, 1 realistic")
     ap.add_argument("--start", default="top", choices=["top", "slope"])
     ap.add_argument("--nmax", type=float, default=6.0)
     ap.add_argument("--vc", type=float, default=16.0)
@@ -245,7 +254,8 @@ def main(argv=None):
         k, v = kv.split("=")
         params[k.upper()] = float(v)
     sc = Scenario(W=a.W, T=a.T, delta0=a.delta0, gust_sigma=a.gust, dir_sigma=a.dir_sigma, dir_from=a.dir_from,
-                  start=a.start, params=params, glider=GliderParams(vc=a.vc, ld=a.ld))
+                  start=a.start, params=params, glider=GliderParams(vc=a.vc, ld=a.ld),
+                  noise=a.noise)
     res = run(sc, a.csv)
     print(res.summary())
     print(f"csv: {a.csv}")

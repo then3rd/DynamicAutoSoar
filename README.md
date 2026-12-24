@@ -42,6 +42,7 @@ uv run pytest                      # tests: paper tables, Lua modules, closed lo
 uv run dsoar-plan --vc 16 --ld 20 --nmax 6           # what loop/airspeed to expect per wind
 uv run dsoar-sim --W 10 --T 60                       # closed-loop DS with the vehicle Lua; CSV in out/
 uv run dsoar-sim --W 10 --gust 0.15 --dir-sigma 10   # gusty
+uv run dsoar-sim --W 10 --noise 1                    # realistic sensor errors (0 = ideal)
 uv sync --extra viz && uv run dsoar-sim --W 10 --T 30 --plot --animate out/ds.gif   # figure + replay
 W=11 tools/run_picasim.sh --T 120  # same Lua in PicaSim; put its Linux AppImage in external/picasim first
 just fleet 11 --T 60               # every aircraft in picasim.py AIRCRAFT, with a wobble score each
