@@ -7,7 +7,7 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 PS="$ROOT/external/picasim"
-W="${W:-11}"; TURB="${TURB:-1}"; GUST="${GUST:-0}"; PLANE="${PLANE:-Jart}"
+W="${W:-11}"; TURB="${TURB:-1}"; GUST="${GUST:-0}"; PLANE="${PLANE:-Jart}"; SCENERY="${SCENERY:-MountainsDynamicSoaring3D}"
 if ss -Hltnp "sport = :7777" | grep .; then
   echo "port 7777 is taken (above), probably by a leftover PicaSim: stop it first" >&2; exit 1
 fi
@@ -20,7 +20,7 @@ DATA="$PS/squashfs-root/usr/share/picasim/data"
 ENVS="$DATA/SystemSettings/Environment"
 sed -e "s/mWindSpeed=\"[^\"]*\"/mWindSpeed=\"$W\"/" -e "s/mTurbulenceAmount=\"[^\"]*\"/mTurbulenceAmount=\"$TURB\"/" \
     -e "s/mWindGustAmplitudeFraction=\"[^\"]*\"/mWindGustAmplitudeFraction=\"$GUST\"/" \
-    "$ENVS/MountainsDynamicSoaring3D.xml" > "$ENVS/dsoar.xml"
+    "$ENVS/$SCENERY.xml" > "$ENVS/dsoar.xml"
 
 # separate settings folder, so your own PicaSim settings are untouched
 export XDG_DATA_HOME="$PS/home"

@@ -211,7 +211,7 @@ def test_rc_engage_direction_and_exit(dirn):
 
     res, log, _ = fly_rc(script)
     trans = [(n, r) for _, n, r in res.transitions]
-    if trans[0] == ("RIDGE", "waiting for DS: direction"):  # depends on the heading when the switch goes high
+    if trans[0] == ("SEEK", "waiting for DS: direction"):  # depends on the heading when the switch goes high
         trans.pop(0)
     assert trans == [
         ("ENTRY", "engage"), ("LOOP", "captured"), ("EXIT", "pilot"), ("RIDGE", "pilot"),

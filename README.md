@@ -45,6 +45,7 @@ uv run dsoar-sim --W 10 --gust 0.15 --dir-sigma 10   # gusty
 uv run dsoar-sim --W 10 --noise 1                    # realistic sensor errors (0 = ideal)
 uv sync --extra viz && uv run dsoar-sim --W 10 --T 30 --plot --animate out/ds.gif   # figure + replay
 W=11 tools/run_picasim.sh --T 120  # same Lua in PicaSim; put its Linux AppImage in external/picasim first
+SCENERY=UtahRidge just picasim 11 --rc   # another scenery: any 3D one in PicaSim's SystemSettings/Environment, without .xml
 just picasim 11 --rc               # fly PicaSim yourself with an RC transmitter on USB, see below
 just tui                           # pick, launch and watch any of these sims in a terminal UI
 just fleet 11 --T 60               # every aircraft in picasim.py AIRCRAFT, with a wobble score each
@@ -96,7 +97,7 @@ The switches:
 |---|---|---|
 | Main | low | You fly. Always wins, at once |
 | | mid | Ridge soaring, back and forth along the windward side |
-| | high | Dynamic soaring. Until that is possible it ridge soars, and the GCS says what it waits for |
+| | high | Dynamic soaring. Until that is possible it ridge soars to seek an entry (`SEEK`), and the GCS says what it waits for |
 | LAND | on | Loses height in S-turns by the landing point, then holds `DS_LAND_H` above it: "holding: take over". **It does not land** |
 | | off | Back to what the main switch says |
 
@@ -105,12 +106,14 @@ How engagement and release work:
   go low once first. A refusal shows as "not ready: …", for example "direction": slower than 2.1·VC and flying along the crest against the loop direction.
 - **Ridge soaring to DS:** it waits for enough height, dives for speed on a leg in the loop direction, and enters by the
   crest point. This can be a minute after you switch high. In weak lift it never gets there and keeps soaring.
+- **Failed entry:** if DS ends before a full loop (slow, capture timeout, path error, energy reserve), it seeks another entry,
+  up to 3 each time the switch goes high. Then it ridge soars ("slow, 3 tries"). Not with `DS_RIDGE 0`.
 - **No lift:** below the crest (LAND: below half of `DS_LAND_H`) it turns upwind and releases ("low").
 - **Direction:** `DS_DIRN` 1 clockwise (default), -1 counter-clockwise, 0 automatic from the approach; the optional switch overrides it
   (high, low, mid). It is fixed at engagement, and the GCS shows it.
 - **Exit:** switch mid, or LAND on. The aircraft leaves the loop upwind, trades its excess speed for height and is in a steady glide
   at about 1.4·VC, after 20 s at the latest. Then it ridge soars, or with `DS_RIDGE 0` releases. `DS_MAXLOOPS` and low-energy exits do the
-  same, and DS starts again only after the switch has left high. Health exits (EKF, GPS, RC, fence, overrun)
+  same, and except after a failed entry, DS starts again only after the switch has left high. Health exits (EKF, GPS, RC, fence, overrun)
   only climb out and level off upwind, so they release still fast.
 - **Release:** happens instantly on switch low, any mode change or stick deflection, also during an exit.
   The firmware also drops scripted control if the script stops sending commands for 1 s.

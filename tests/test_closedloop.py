@@ -309,15 +309,44 @@ def test_ridge_height_is_limited():
 @pytest.mark.parametrize("W, dirn", [(10, 1), (10, -1), (14, 1)])
 def test_ridge_to_loop_and_back(W, dirn):
     r, _ = soar(W, 130, [(37.0, "sw", 2), (100.0, "sw", 1)], noise=1, params={"DIRN": dirn})
-    assert not r.crashed and states(r) == ["RIDGE", "ENTRY", "LOOP", "EXIT", "RIDGE"]
+    assert not r.crashed and [n for n in states(r) if n != "SEEK"] == ["RIDGE", "ENTRY", "LOOP", "EXIT", "RIDGE"]
     assert reasons(r)[-2:] == ["pilot", "pilot"] and r.n_loops >= 2
 
 
 def test_loop_ended_by_itself_goes_on_soaring_until_switched_again():
     r, _ = soar(10, 160, [(1.0, "sw", 2), (100.0, "sw", 1), (102.0, "sw", 2)], params={"MAXLOOPS": 2})
     s = states(r)
-    assert not r.crashed and s[:9] == ["RIDGE", *["ENTRY", "LOOP", "EXIT", "RIDGE"] * 2]
-    assert r.transitions[4][1:] == ("RIDGE", "max loops") and r.transitions[5][0] > 102
+    assert not r.crashed and s[:10] == ["RIDGE", *["SEEK", "ENTRY", "LOOP", "EXIT", "RIDGE"] * 2][:10]
+    assert r.transitions[5][1:] == ("RIDGE", "max loops") and r.transitions[6][0] > 101.9
+
+
+def test_failed_entry_is_tried_again():
+    r, _ = soar(10, 100, [(0.0, "sw", 2)], plane="Ahi", noise=1, gust=0.15)
+    s = states(r)
+    assert not r.crashed and s[:5] == ["SEEK", "ENTRY", "EXIT", "SEEK", "ENTRY"] and reasons(r)[2] == "slow"
+    assert sum(x["state"] == 2 for x in r.rows) > 30 * 50
+
+
+def test_gives_up_after_three_failed_entries_until_switched_again():
+    r, _ = soar(10, 250, [(0.0, "sw", 2), (200.0, "sw", 1), (201.0, "sw", 2)], params={"CAPT_TMO": 0.5})
+    i = states(r).index("RIDGE")
+    assert not r.crashed and states(r)[:i] == ["SEEK", "ENTRY", "EXIT"] * 3
+    assert reasons(r)[i] == "capture timeout, 3 tries" and r.transitions[i][0] < 200
+    assert states(r)[i + 1] == "SEEK" and r.transitions[i + 1][0] == pytest.approx(201, abs=0.03)
+
+
+def test_terrain_abort_is_not_tried_again():
+    ref, _ = soar(10, 60, [(0.0, "sw", 2)])
+    t = next(t for t, n, _ in ref.transitions if n == "ENTRY") + 0.5
+    r, _ = soar(10, 100, [(0.0, "sw", 2), (t, "P:HMARG", 60), (t + 0.1, "P:HMARG", 6)])
+    assert not r.crashed and states(r) == ["SEEK", "ENTRY", "ABORT", "EXIT", "RIDGE"] and reasons(r)[-1] == "terrain"
+
+
+@pytest.mark.parametrize("event, why", [(("sw", 0), "switch"), (("stick", True), "stick"), (("mode_ok", False), "mode")])
+def test_seek_follows_the_switch_and_releases_at_once(event, why):
+    r, _ = soar(10, 8, [(2.0, "sw", 2), (4.0, "sw", 1), (5.0, "sw", 2), (6.0, *event)], start_hdg=0)
+    assert states(r) == ["RIDGE", "SEEK", "RIDGE", "SEEK", "STANDBY"] and reasons(r)[-1] == why
+    assert r.transitions[-1][0] == pytest.approx(6.0, abs=0.03)
 
 
 @pytest.mark.parametrize("hdg, dirn", [(0, 1), (180, -1)])
@@ -332,7 +361,7 @@ def test_slow_entry_against_the_loop_is_refused_without_ridge_soaring(hdg, dirn)
 def test_never_enters_slow_against_the_loop_direction():
     # flying the wrong way for DIRN 1 at this speed, a direct entry hits the hill
     r = run(Scenario(W=10, T=40, start="slope", v0=22.4))
-    assert not r.crashed and states(r)[:3] == ["RIDGE", "ENTRY", "LOOP"]
+    assert not r.crashed and states(r)[:3] == ["SEEK", "ENTRY", "LOOP"]
 
 
 @pytest.mark.parametrize("W, noise, gust, plane, land_t", [
