@@ -2,6 +2,7 @@
 
 import math
 import socket
+import struct
 import threading
 
 import numpy as np
@@ -27,9 +28,9 @@ def telemetry(p, R, v, wind, agl) -> str:
 class FakePicaSim(threading.Thread):
     """Sends 4 physics steps per frame, then waits for the sticks, so runs are deterministic."""
 
-    def __init__(self, wf):
+    def __init__(self, wf, speed=15.0):
         super().__init__(daemon=True)
-        self.wf, self.seen = wf, set()
+        self.wf, self.seen, self.speed, self.paused, self.launches = wf, set(), speed, False, 0
         self.srv = socket.create_server(("127.0.0.1", 0))
         self.port = self.srv.getsockname()[1]
         self.u = np.zeros(3)
@@ -39,7 +40,7 @@ class FakePicaSim(threading.Thread):
         lee = self.wf.lee_unit()
         p = -25 * lee - np.array([0, 0, 70.0])
         yaw = math.radians(self.wf.dir_from)
-        v = 15 * np.array([math.cos(yaw), math.sin(yaw), 0]) + self.wf.wind(p)
+        v = self.speed * np.array([math.cos(yaw), math.sin(yaw), 0]) + self.wf.wind(p)
         self.g = Glider6(Airframe6(), self.wf, p, v, quat_from_euler(0, 0, yaw))
 
     def handle(self, line):
@@ -47,6 +48,9 @@ class FakePicaSim(threading.Thread):
         self.seen.add(w[0])
         if w[0] == "reset":
             self.launch()
+            self.launches += 1
+        elif w[0] in ("pause", "unpause"):
+            self.paused = w[0] == "pause"
         elif w[0] == "control":
             self.u[int(w[1])] = float(w[2])
             return int(w[1]) == ps.RUD
@@ -73,6 +77,8 @@ class FakePicaSim(threading.Thread):
                         pass
                 else:  # the client reads two frames after a relaunch before it moves the sticks
                     relaunched = True
+                while self.paused:
+                    self.handle(rx.readline())
         except (OSError, IndexError):  # client closed
             pass
 
@@ -128,3 +134,134 @@ def test_closed_loop_over_protocol():
     assert res.n_loops >= 3
     assert res.rms_path < 0.08
     assert ps.wobble(res.rows)["p"] < 25
+
+
+class ScriptedRadio:
+    """Runs a generator of Radio values, one per read; it can look at the log lines so far."""
+
+    def __init__(self, script):
+        self.log = []
+        self.it = script(self.log)
+
+    def read(self):
+        return next(self.it, None)
+
+
+def fly_rc(script, T=60.0):
+    wf = RidgeWind(W=11.0, seed=1)
+    fake = FakePicaSim(wf, speed=25.0)
+    fake.start()
+    t = site_table(wf)
+    site = ps.Site(np.zeros(3), t["lee_az"], t["profile"], 11.0, wf.dir_from)
+    link, rc = ps.Link(port=fake.port), ScriptedRadio(script)
+    try:
+        return ps.run(link, site, {"VC": 16, "LDMAX": 20}, T=T, log=rc.log.append, rc=rc), rc.log, fake
+    finally:
+        link.close()
+
+
+def until(log, text, radio):
+    while not any(text in x for x in log):
+        yield radio
+
+
+def test_rc_warns_without_launch_switch():
+    def script(log):
+        yield ps.Radio()
+        yield from until(log, "DS is off", ps.Radio(ds=2))
+
+    wf = RidgeWind(W=11.0, seed=1)
+    fake = FakePicaSim(wf)
+    fake.handle = lambda line, h=fake.handle: line != "pause\n" and h(line)  # as if PicaSim's own play button was used
+    fake.start()
+    link, rc = ps.Link(port=fake.port), ScriptedRadio(script)
+    t = site_table(wf)
+    try:
+        res = ps.run(link, ps.Site(np.zeros(3), t["lee_az"], t["profile"], 11.0, wf.dir_from), {}, log=rc.log.append, rc=rc)
+    finally:
+        link.close()
+    assert sum("DS is off" in x for x in rc.log) == 1 and not res.rows
+
+
+def test_rc_launch_and_sticks():
+    sticks = (0.1, -0.2, 0.3)
+
+    def script(log):
+        yield from [ps.Radio(launch=True)] * 5  # switch left on at the start: no launch
+        yield from [ps.Radio()] * 5
+        assert not any("launched" in x for x in log)
+        yield from [ps.Radio(sticks, launch=True)] * 40
+
+    res, log, fake = fly_rc(script)
+    assert sum("launched" in x for x in log) == 1 and fake.launches == 2  # one to put it at the launch point
+    assert res.rows and all((r["ail"], r["ele"], r["rud"]) == sticks for r in res.rows)
+
+
+@pytest.mark.parametrize("dirn", [1, -1])
+def test_rc_engage_direction_and_exit(dirn):
+    def script(log):
+        yield ps.Radio()
+        yield from until(log, "launched", ps.Radio(launch=True))
+        yield from [ps.Radio()] * 5
+        yield from until(log, "LOOP", ps.Radio(ds=2, dirn=dirn))
+        yield from [ps.Radio(ds=2, dirn=-dirn)] * 100  # only read at engagement
+        yield from until(log, "STANDBY", ps.Radio(ds=1, dirn=dirn))
+
+    res, log, _ = fly_rc(script)
+    assert [(n, r) for _, n, r in res.transitions] == [
+        ("ENTRY", "engage"), ("LOOP", "captured"), ("EXIT", "pilot"), ("STANDBY", "pilot")]
+    assert any(x.endswith("turning " + ("clockwise" if dirn > 0 else "counter-clockwise")) for x in log)
+
+
+@pytest.mark.parametrize("release, why", [(ps.Radio(ds=0), "switch"), (ps.Radio((0.0, 0.6, 0.0), ds=2), "stick")])
+def test_rc_release(release, why):
+    def script(log):
+        yield ps.Radio()
+        yield ps.Radio(launch=True)
+        yield from [ps.Radio()] * 5
+        yield from until(log, "ENTRY", ps.Radio(ds=2))
+        yield from [ps.Radio(ds=2)] * 20
+        yield from [release] * 10
+
+    res, *_ = fly_rc(script)
+    assert [(n, r) for _, n, r in res.transitions] == [("ENTRY", "engage"), ("STANDBY", why)]
+    assert (res.rows[-1]["ail"], res.rows[-1]["ele"]) == release.sticks[:2]
+
+
+def test_rc_crash_relaunch_and_latch():
+    def script(log):
+        yield ps.Radio()
+        yield ps.Radio(launch=True)
+        yield from until(log, "down:", ps.Radio((0.0, 0.2, 0.0)))
+        yield from [ps.Radio(ds=2)] * 5
+        log.clear()
+        yield from [ps.Radio(ds=2, launch=True)] * 40  # DS switch still high: must not engage
+        assert any("launched" in x for x in log) and not any("ENTRY" in x for x in log)
+        yield from [ps.Radio(ds=1)] * 3
+        yield from until(log, "ENTRY", ps.Radio(ds=2))
+
+    res, _, fake = fly_rc(script)
+    assert fake.launches == 3 and not res.crashed
+    assert [n for _, n, _ in res.transitions] == ["ENTRY"]
+
+
+def test_joystick_channels(monkeypatch, tmp_path):
+    raw = [0, 512, 1024, 2047, 2047, 1024, 0, 2047]  # CH1-8, of 0..2047
+
+    def ioctl(dev, req, buf):
+        assert req >> 8 == 0x801845 and len(buf) == 24
+        return struct.pack("6i", raw[(req & 0xFF) - 0x40], 0, 2047, 0, 0, 0)
+
+    monkeypatch.setattr(ps.fcntl, "ioctl", ioctl)
+    path = tmp_path / "js"
+    path.touch()
+    r = ps.Joystick(path=str(path)).read()
+    assert r.sticks == pytest.approx((-1, -0.5, 1), abs=1e-2)
+    assert (r.ds, r.dirn, r.launch) == (2, 0, False)
+    js = ps.Joystick((-1, 2, 4, -5, 7, 8), str(path))
+    r = js.read()
+    assert r.sticks[0] == 1 and (r.ds, r.dirn, r.launch) == (0, -1, True)
+    js.stop = True
+    assert js.read() is None
+    with pytest.raises(SystemExit):
+        ps.Joystick((1, 2, 3))

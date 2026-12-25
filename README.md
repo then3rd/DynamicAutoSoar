@@ -45,6 +45,7 @@ uv run dsoar-sim --W 10 --gust 0.15 --dir-sigma 10   # gusty
 uv run dsoar-sim --W 10 --noise 1                    # realistic sensor errors (0 = ideal)
 uv sync --extra viz && uv run dsoar-sim --W 10 --T 30 --plot --animate out/ds.gif   # figure + replay
 W=11 tools/run_picasim.sh --T 120  # same Lua in PicaSim; put its Linux AppImage in external/picasim first
+just picasim 11 --rc               # fly PicaSim yourself with an RC transmitter on USB, see below
 just fleet 11 --T 60               # every aircraft in picasim.py AIRCRAFT, with a wobble score each
 HEADLESS=1 tools/run_sitl.sh       # ArduPlane SITL; needs a built ArduPilot in external/ardupilot, see the script
 tools/fetch_ap_lua.sh              # re-vendor MAVLink Lua modules for the firmware tag (Plane-4.7.3)
@@ -54,6 +55,24 @@ Sample result: 10 m/s wind, a glider with Vc 16 m/s and L/D 20, 6 g limit.
 - Path error RMS ≈1% of the radius.
 - Energy holds flat from loop to loop.
 - The planner predicts 42 m/s for this case.
+
+## Fly it yourself in PicaSim
+`just picasim 11 --rc` takes a transmitter as a USB joystick (Linux; written for a RadioMaster Zorro with EdgeTX). Plug it in
+first (radio already switched on) and choose "USB Joystick (HID)" on it. PicaSim starts paused, with the glider at the launch point.
+
+| Channel | Use |
+|---|---|
+| CH1, CH2, CH4 | Aileron, elevator, rudder |
+| CH5, 3-position | DS: low releases at once, mid slows down and exits, high engages |
+| CH6, 3-position | Loop direction, read at engagement: low counter-clockwise, mid automatic, high clockwise |
+| CH7 | Launch: each flip to high throws the glider, also in flight or after a crash |
+
+On a Zorro, SB and SC are 3-position switches (CH5, CH6) and SA is momentary (CH7). Mix each as a plain switch source at
+weight 100, so that down is high.
+
+Aileron or elevator past half travel also releases DS. PicaSim pauses 2 s after touchdown until the next launch. The terminal shows state changes and why DS was refused. After a
+launch the DS switch must leave high once before it engages. Ctrl-C ends the session and writes the CSV. For other
+channels use e.g. `--channels=1,-2,4,5,6,7` (same order as the table, negative = reversed).
 
 ## Vehicle install
 1. Flash ArduPlane 4.7.x. Load `vehicle/params/ds_common.parm` (turns scripting on).

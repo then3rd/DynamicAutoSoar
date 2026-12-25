@@ -8,7 +8,8 @@ get one telemetry line per physics step (210 Hz, delivered in one batch per rend
 
 PicaSim sends no gyro or accelerometer data, so both are differentiated from attitude and velocity.
 It takes sticks, not rates, so `RateLoop` stands in for ArduPlane's rate controllers. Between
-engagements `Pilot` slope-soars to height, then the DS switch goes high.
+engagements `Pilot` slope-soars to height, then the DS switch goes high. With --rc a person launches, flies
+and works the switches instead, from an RC transmitter plugged in as a USB joystick.
 
 Frames: PicaSim is x, y, z-up with body x forward, y left, z up. We use N = x, E = -y, D = -z.
 """
@@ -17,12 +18,17 @@ from __future__ import annotations
 
 import argparse
 import csv
+import fcntl
 import math
+import re
+import signal
 import socket
+import struct
 import time
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from pathlib import Path
+from typing import NamedTuple
 
 import numpy as np
 
@@ -229,37 +235,131 @@ class Pilot:
         return np.array(rates[:3]), ready
 
 
+# --- radio -------------------------------------------------------------------------------------------
+class Radio(NamedTuple):
+    sticks: tuple = (0.0, 0.0, 0.0)  # PicaSim channel order and signs
+    ds: int = 0  # DS switch: 0 low, 1 mid, 2 high
+    dirn: int = 0  # 1 clockwise, -1 counter-clockwise, 0 automatic
+    launch: bool = False
+
+
+class Joystick:
+    """RC transmitter as a USB joystick (EdgeTX: CH1-8 are the axes, in order). Linux only.
+
+    channels: aileron, elevator, rudder, DS switch, direction switch, launch switch; negative = reversed."""
+
+    def __init__(self, channels=(1, 2, 4, 5, 6, 7), path: str | None = None):
+        if len(channels) != 6 or not all(1 <= abs(c) <= 8 for c in channels):
+            raise SystemExit("--channels needs six channel numbers from 1 to 8 (negative = reversed)")
+        every = sorted(map(str, Path("/dev/input/by-id").glob("*-event-joystick")))
+        name = re.compile("edgetx|opentx|radiomaster|zorro", re.IGNORECASE)  # some keyboards are joysticks too
+        found = [path] if path else [p for p in every if name.search(p)]
+        if not found:
+            raise SystemExit("no radio found: switch it on, plug it in and choose 'USB Joystick (HID)' on it"
+                             + "".join(f"\n  other joystick, use with --joystick: {p}" for p in every))
+        self.channels, self.path, self.stop = channels, found[0], False
+        self.dev = open(self.path, "rb", buffering=0)  # noqa: SIM115
+        time.sleep(0.3)  # the kernel has no positions until the first reports arrive
+
+    def axis(self, ch: int) -> float:
+        # EVIOCGABS: the present position, without the centre dead zone that /dev/input/js* adds
+        raw = fcntl.ioctl(self.dev, 0x80184540 + abs(ch) - 1, bytes(24))
+        x, lo, hi = struct.unpack_from("3i", raw)
+        return math.copysign(1, ch) * (2 * (x - lo) / (hi - lo) - 1) if hi > lo else 0.0
+
+    def read(self) -> Radio | None:
+        """None once the session is over: stopped or unplugged."""
+        if self.stop:
+            return None
+        try:
+            *sticks, ds, dirn, launch = map(self.axis, self.channels)
+        except OSError as e:
+            print(f"lost the radio: {e}")
+            return None
+        return Radio(tuple(sticks), round(ds) + 1, round(dirn), launch > 0.5)
+
+
 # --- run ---------------------------------------------------------------------------------------------
 def run(link: Link, site: Site, params: dict, T: float = 120.0, h_engage: float = 40.0,
-        csv_path: Path | None = None, log=lambda s: None, gain: float = 1.0) -> Result:
+        csv_path: Path | None = None, log=lambda s: None, gain: float = 1.0, rc=None) -> Result:
+    """Fly for T seconds with `Pilot`, or with a person on `rc` (its read() gives a Radio, or None to finish)."""
     lua = LuaHost()
     Fsm = lua.require("ds/fsm")
-    fsm = Fsm.new(lua.table(params), lua.require("ds/site").new(lua.table(site.table()), lua.vec([0, 0, 0])))
+    lua_site = lua.require("ds/site").new(lua.table(site.table()), lua.vec([0, 0, 0]))
+    fsm = Fsm.new(lua.table(params), lua_site)
     pilot = Pilot(lua, site, fsm.P.VC, h_engage, fsm.P.DIRN)
     est, rates = Estimator(), RateLoop(gain)
     rows, transitions, loops, err = [], [], [], []
     t, state, n_loop, sw, crashed = 0.0, 0, 0, 1, False
+    idle, radio, skip = 0.0, Radio(launch=True), math.inf  # skip: frames to ignore, all of them before the first launch
     link.frame()
-    link.send("reset")
-    link.frame()  # telemetry from before the relaunch
-    log(f"flying: climbing to {h_engage:.0f} m, then DS (nothing more is printed until it engages)")
+    if rc:
+        link.send("reset", "pause")
+        link.sock.settimeout(0.05)  # no telemetry while paused, but keep reading the radio
+        log("ready: flip the launch switch to throw the glider (Ctrl-C to finish)")
+    else:
+        link.send("reset")
+        link.frame()  # telemetry from before the relaunch
+        log(f"flying: climbing to {h_engage:.0f} m, then DS (nothing more is printed until it engages)")
     while t < T:
-        batch = link.frame()
+        if rc:
+            was, radio = radio, rc.read()
+            if radio is None:
+                break
+            if radio.launch and not was.launch:
+                link.send("reset", "unpause")
+                est, rates, fsm = Estimator(), RateLoop(gain), Fsm.new(lua.table(params), lua_site)
+                fsm.latched = True  # a DS switch left high must be cycled first
+                state, n_loop, sw, crashed, skip, air_t = 0, 0, 2, False, 3, t
+                log(f"t={t:6.1f} launched")
+        try:
+            batch = link.frame()
+        except (TimeoutError, ConnectionError) as e:
+            if rc is None:
+                raise
+            if isinstance(e, TimeoutError):
+                continue
+            log("PicaSim closed")
+            break
+        if rc and skip:
+            skip -= 1
+            idle = idle + len(batch) * DT if skip == math.inf else 0.0
+            if idle > 2.0 > idle - len(batch) * DT:  # started with PicaSim's own buttons
+                log("DS is off: this flight was not started with the launch switch. Flip it to relaunch; if nothing "
+                    "happens, check that the radio sends it (CH7 by default)")
+            link.sticks(radio.sticks)
+            continue
         dt = len(batch) * DT
         t += dt
         s = batch[-1]
         w, f = est.update(batch)
         p, tas, q = s.p - site.crest, float(np.linalg.norm(s.va)), quat_from_dcm(s.R)
-        if t > 1.0 and s.agl < 0.3:
+        if (rc or t > 1.0) and s.agl < 0.3:
+            if not crashed:
+                log(f"t={t:6.1f} hit the ground")
             crashed = True
-            log(f"t={t:6.1f} hit the ground")
-            break
-        w_pilot, ready = pilot.update(p, s.va, q, tas, f, float(np.hypot(*(s.v - s.va)[:2])))
-        if state == 0:
-            sw = 2 if ready else 1  # back to mid between engagements, which also clears the latch
+            if rc is None:
+                break
+        if rc:
+            if s.agl > 1.0:
+                air_t = t
+            elif t - air_t > 2.0:  # before PicaSim relaunches it by itself
+                link.send("pause")
+                skip = math.inf
+                log(f"t={t:6.1f} down: flip the launch switch to fly again")
+        was_sw, inputs = sw, {"stick": False}
+        if rc:
+            w_pilot = np.zeros(3)
+            sw = 0 if s.agl < 0.3 else radio.ds
+            # stick override as in ds_soar.lua, at the DS_STICK default
+            inputs = {"stick": max(map(abs, radio.sticks[:2])) > 0.5, "dirn": radio.dirn}
+        else:
+            w_pilot, ready = pilot.update(p, s.va, q, tas, f, float(np.hypot(*(s.v - s.va)[:2])))
+            if state == 0:
+                sw = 2 if ready else 1  # back to mid between engagements, which also clears the latch
         out = fsm.update(fsm, lua.table({
             "t": t, "p": lua.vec(p), "v": lua.vec(s.v), "q": lua.quat(q), "f_body": lua.vec(f), "tas": tas,
-            "sw": sw, "stick": False, "ekf_ok": True, "gps_ok": True, "rc_ok": True, "mode_ok": True,
+            "sw": sw, **inputs, "ekf_ok": True, "gps_ok": True, "rc_ok": True, "mode_ok": True,
             "fence_ok": True, "overrun": False}))
         if int(out.state) != state:
             state = int(out.state)
@@ -267,11 +367,18 @@ def run(link: Link, site: Site, params: dict, T: float = 120.0, h_engage: float 
             log(f"t={t:6.1f} {Fsm.NAMES[state]} ({out.reason}) h={-p[2]:.0f} m tas={tas:.0f} m/s")
             if state == 1:
                 n_loop = 0
+                log(f"t={t:6.1f} turning {'clockwise' if fsm.L.dirn >= 0 else 'counter-clockwise'}")
+        elif rc and state == 0 and sw == 2 and was_sw != 2:
+            log(f"t={t:6.1f} DS refused ({out.reason}) h={-p[2]:.0f} m tas={tas:.0f} m/s")
         if fsm.last_loop is not None and int(fsm.last_loop.n) != n_loop and state == 2:
             n_loop = int(fsm.last_loop.n)
             loops.append({**LuaHost.to_dict(fsm.last_loop), "t": t})
         w_cmd = np.radians([out.p, out.q, out.r]) if out.engage else w_pilot
-        u = rates.update(np.clip(w_cmd, -5, 5), w, tas, dt)
+        if rc and not out.engage:
+            u = np.clip(radio.sticks, -1, 1)
+            rates.i = np.zeros(3)
+        else:
+            u = rates.update(np.clip(w_cmd, -5, 5), w, tas, dt)
         link.sticks(u)
         lg = LuaHost.to_dict(out.log)
         if state == 2 and "er" in lg:
@@ -287,7 +394,10 @@ def run(link: Link, site: Site, params: dict, T: float = 120.0, h_engage: float 
             **dict(zip(("vn", "ve", "vd"), s.v)), **dict(zip(("q1", "q2", "q3", "q4"), q)),
             "f_drag": float(-(s.R @ f) @ s.va / tas), "f_lift": float(np.linalg.norm(np.cross(s.R @ f, s.va / tas))),
         })
-    link.sticks((0, 0, 0))
+    try:
+        link.sticks((0, 0, 0))
+    except ConnectionError:  # PicaSim was closed
+        pass
     if csv_path and rows:
         csv_path.parent.mkdir(parents=True, exist_ok=True)
         with open(csv_path, "w", newline="") as fh:
@@ -317,7 +427,11 @@ def main(argv=None):
     ap.add_argument("--scenery", default="MountainsDynamicSoaring3D", help="must match the scenery PicaSim is running")
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--wait", type=float, default=120.0, help="seconds to wait for PicaSim to finish loading")
-    ap.add_argument("--T", type=float, default=120.0)
+    ap.add_argument("--T", type=float, help="flight time, s (default: 120, or until Ctrl-C with --rc)")
+    ap.add_argument("--rc", action="store_true", help="launch and fly by hand with an RC transmitter on USB")
+    ap.add_argument("--joystick", help="with --rc: device path (default: the EdgeTX radio in /dev/input/by-id)")
+    ap.add_argument("--channels", default="1,2,4,5,6,7", help="with --rc: aileron, elevator, rudder, DS switch, "
+                    "direction switch, launch switch; negative = reversed; write --channels=-1,... (default: %(default)s)")
     ap.add_argument("--plane", default="Jart", help=f"aircraft PicaSim is running; known: {', '.join(AIRCRAFT)}")
     ap.add_argument("--vc", type=float, help="best-glide speed (default: from --plane)")
     ap.add_argument("--ld", type=float, help="best L/D (default: from --plane)")
@@ -330,15 +444,22 @@ def main(argv=None):
         ap.error(f"unknown plane {a.plane}: give --vc and --ld")
     vc, ld, gain = (d if x is None else x for x, d in zip((a.vc, a.ld, a.gain), AIRCRAFT.get(a.plane, (0, 0, 1))))
     params = {"VC": vc, "LDMAX": ld, "VMIN_X": 0.875 * vc} | {k.upper(): float(v) for k, v in (kv.split("=") for kv in a.set)}
+    rc = Joystick([int(c) for c in a.channels.split(",")], a.joystick) if a.rc else None
+    T = a.T if a.T is not None else math.inf if rc else 120.0
+    if rc:
+        print(f"radio: {rc.path}")
     site = load_site(a.data, a.scenery)
     print(f"site: lee_az {site.lee_az:.0f} deg, wind {site.wind:.0f} m/s from {site.dir_from:.0f} deg")
     link = Link(a.host, wait=a.wait)
+    if rc:  # finish the loop and still write the CSV
+        signal.signal(signal.SIGINT, lambda *_: setattr(rc, "stop", True))
     try:
-        res = run(link, site, params, a.T, a.h_engage, a.csv, log=lambda s: print(s, flush=True), gain=gain)
+        res = run(link, site, params, T, a.h_engage, a.csv, log=lambda s: print(s, flush=True), gain=gain, rc=rc)
     finally:
         link.close()
     print(res.summary())
-    print("wobble (RMS above ~1 Hz, deg/s): " + " ".join(f"{k}={x:.1f}" for k, x in wobble(res.rows).items()))
+    if res.rows:
+        print("wobble (RMS above ~1 Hz, deg/s): " + " ".join(f"{k}={x:.1f}" for k, x in wobble(res.rows).items()))
     print(f"csv: {a.csv}")
 
 

@@ -7,6 +7,5 @@
 - [x] Clockwise/Counter direction control (`DS_DIRN`, optional switch `DS_DIR_FN`)
 
 ## P2
-- Use zoro rc controller in simulator, human launch.
 - Autodiscovery of ideal circuit for given wind dir/speed
 - Improved PicaSim shear layer and compression zone physics?
