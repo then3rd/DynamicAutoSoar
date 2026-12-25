@@ -41,8 +41,9 @@ end
 
 -- P: parameter table, site: ds/site object, wind_from: deg or nil (crest normal), v_est: mean airspeed m/s,
 -- prev: previous plan or nil, zadj: governor height adjustment m,
--- nplan: load factor to size for if not P.NPLAN
-function M.make(P, site, wind_from, v_est, prev, zadj, nplan)
+-- nplan: load factor to size for if not P.NPLAN, dirn: loop direction if not P.DIRN
+function M.make(P, site, wind_from, v_est, prev, zadj, nplan, dirn)
+  dirn = dirn or P.DIRN
   local az = wind_from and M.loop_azimuth(wind_from, site.lee_az, P.DIR_MAX) or site.lee_az
   local R = gd.plan_radius(v_est, P.VC, nplan or P.NPLAN, P.RMIN, P.RMAX)
   if prev then
@@ -55,7 +56,7 @@ function M.make(P, site, wind_from, v_est, prev, zadj, nplan)
   local s_c = P.XOFS > 0 and P.XOFS or (R * math.cos(tilt) + P.XMARG)
   local h_c = P.ZOFS + (zadj or 0)
   -- keep the whole circle clear of the surveyed terrain: raise the centre if needed
-  local L = gd.loop(site:from_ridge(s_c, h_c), az, P.TILT, R, P.DIRN)
+  local L = gd.loop(site:from_ridge(s_c, h_c), az, P.TILT, R, dirn)
   local worst = math.huge
   for i = 0, 23 do
     local c = site:clearance(gd.point(L, i * math.pi / 12))
@@ -64,7 +65,7 @@ function M.make(P, site, wind_from, v_est, prev, zadj, nplan)
   local raised = 0
   if worst < P.HMARG then
     raised = P.HMARG - worst
-    L = gd.loop(site:from_ridge(s_c, h_c + raised), az, P.TILT, R, P.DIRN)
+    L = gd.loop(site:from_ridge(s_c, h_c + raised), az, P.TILT, R, dirn)
   end
   L.s_c, L.h_c, L.raised, L.min_clear = s_c, h_c + raised, raised, worst + raised
   return L

@@ -12,6 +12,8 @@
  Engagement: fly FBWA/FBWB/CRUISE, put the DS switch (RCx_OPTION = DS_SW_FN, default 300) HIGH.
  Exit: switch MID slows down, levels off upwind above the crest and then releases (a few seconds).
  Release at once, in any state: switch LOW, any mode change, stick deflection > DS_STICK.
+ Loop direction: DS_DIRN, or a 3-position switch (RCx_OPTION = DS_DIR_FN, e.g. 301): HIGH clockwise,
+ LOW counter-clockwise, MID automatic. Only read at engagement.
  DS_MODE: 0 off, 1 shadow (compute + log, never take control), 2 active.
 --]]
 
@@ -35,9 +37,11 @@ local PARAM_ORDER = {
   "VMIN_X", "VNE", "VMAX", "HMARG", "TPRED", "EMARG", "EDROP", "NEGLOOPS",
   "APP", "CAPL", "TAU", "ROLL_TC", "KN", "LIFTMIN",
   "MAXLOOPS", "ECAP", "EPATH", "CAPT_TMO", "EXIT_H", "EXIT_T", "ABORT_T",
-  "WX_USE", "UNL_T", "EXIT_V", "EXIT_HMAX", "EXIT_TMO",
+  "WX_USE", "UNL_T", "EXIT_V", "EXIT_HMAX", "EXIT_TMO", "DIR_FN",
 }
-local GLUE_DEFAULTS = { ENABLE = 1, SW_FN = 300, GPS_MIN = 6, STICK = 0.5, WOVR_SPD = 0, WOVR_DIR = 0, RATE_HZ = 50 }
+local GLUE_DEFAULTS = {
+  ENABLE = 1, SW_FN = 300, GPS_MIN = 6, STICK = 0.5, WOVR_SPD = 0, WOVR_DIR = 0, RATE_HZ = 50, DIR_FN = 0,
+}
 
 local function bind_param(name)
   local p = Parameter()
@@ -131,6 +135,7 @@ local function snapshot(P, t, dt)
   local sw = 0
   local sw_pos = rc:get_aux_cached(math.floor(P.SW_FN))
   if sw_pos then sw = sw_pos end
+  local dir_pos = P.DIR_FN > 0 and rc:get_aux_cached(math.floor(P.DIR_FN))
 
   local stick = false
   local rch = rc:get_channel(RCMAP_ROLL:get())
@@ -149,7 +154,7 @@ local function snapshot(P, t, dt)
     f_body = v3(acc), tas = tas,
     ekf_ok = ahrs:healthy(), gps_ok = gps_status >= P.GPS_MIN, rc_ok = rc:has_valid_input(),
     mode = mode, fence_ok = fence:get_breaches() == 0, overrun = dt > 3.0 / P.RATE_HZ,
-    sw = sw, stick = stick, wx = wx,
+    sw = sw, stick = stick, wx = wx, dirn = dir_pos and dir_pos - 1 or nil,
   }
 end
 
@@ -230,6 +235,9 @@ local function update()
 
   if out.state ~= last_state or out.reason ~= last_reason then
     gcs:send_text(MAV_SEVERITY.NOTICE, string.format("DS: %s (%s)", fsm_mod.NAMES[out.state], tostring(out.reason)))
+    if out.state == fsm_mod.ENTRY then
+      gcs:send_text(MAV_SEVERITY.NOTICE, "DS: turning " .. (fsm.L.dirn >= 0 and "clockwise" or "counter-clockwise"))
+    end
     last_state, last_reason = out.state, out.reason
   end
   -- air data at half rate in every state (incl. pilot-flown DS) for off-board shear-layer reconstruction

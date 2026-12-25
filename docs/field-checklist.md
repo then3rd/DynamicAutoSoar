@@ -16,6 +16,8 @@ Each step is gated on a log review of the previous one. Never skip a step. Raise
 ## Preflight (every flight)
 - [ ] GCS shows "DS: site <name>, crest NED …" and the crest NED looks plausible.
 - [ ] `DS_WAGE` < 1 s (only with `DS_WX_USE 1`). `DS_RDY` = 1 when the aircraft is above the crest, upwind, in FBWA.
+- [ ] **Loop direction** (`DS_DIRN`, or the direction switch if `DS_DIR_FN` is set) suits the site and the approach. On engagement the GCS
+  shows "DS: turning clockwise" or "DS: turning counter-clockwise" (seen from above). A change takes effect at the next engagement only.
 - [ ] **Override drill:** each of the following releases control and the GCS shows "DS: released (…)":
   - DS switch high → low (at once; high → mid first slows down, GCS shows "DS: EXIT (pilot)"),
   - a mode change,

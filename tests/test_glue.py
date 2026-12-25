@@ -64,3 +64,20 @@ def test_low_switch_releases_during_exit(tmp_path):
     r = run_glue(Scenario(W=10, T=14), tmp_path, events=[(2.0, "sw", 2), (12.0, "sw", 1), (13.0, "sw", 0)])
     assert "DS: EXIT (pilot)" in r.texts and "DS: released (switch)" in r.texts
     assert r.enable_calls == [5, 255]
+
+
+@pytest.mark.parametrize("pos, dirn, want", [
+    (2, -1, "clockwise"),
+    (0, 1, "counter-clockwise"),
+    (1, -1, "clockwise"),  # auto: the aircraft arrives turning clockwise
+    (None, -1, "counter-clockwise"),  # no reading: DS_DIRN
+])
+def test_direction_switch(tmp_path, pos, dirn, want):
+    r = run_glue(Scenario(W=10, T=5), tmp_path, events=[
+        (0.0, "param:DS_DIR_FN", 301), (0.0, "param:DS_DIRN", dirn), (0.0, "aux301", pos), (2.0, "sw", 2)])
+    assert [t for t in r.texts if "turning" in t] == ["DS: turning " + want]
+
+
+def test_direction_switch_off_by_default(tmp_path):
+    r = run_glue(Scenario(W=10, T=5), tmp_path, events=[(0.0, "aux301", 0), (0.0, "aux0", 0), (2.0, "sw", 2)])
+    assert "DS: turning clockwise" in r.texts

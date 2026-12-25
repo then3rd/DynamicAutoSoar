@@ -50,6 +50,16 @@ def test_loop_geometry(host):
     assert pr.that.y < 0 and pr.that.z < 0
 
 
+@pytest.mark.parametrize("az", [0, 90, 200, 315])
+@pytest.mark.parametrize("dirn", [1, -1])
+def test_direction_is_clockwise_from_above(host, az, dirn):
+    gd = host.require("ds/guidance")
+    L = gd.loop(host.vec([0, 0, 0]), az, 30.0, 40.0, dirn)
+    p = [xyz(gd.point(L, th)) for th in np.linspace(0, 2 * math.pi, 25)]
+    bearing = np.unwrap([math.atan2(x[1], x[0]) for x in p])  # from north to east: clockwise
+    assert bearing[-1] - bearing[0] == pytest.approx(2 * math.pi * dirn)
+
+
 def test_v_expected_matches_python_planner(host):
     plan = host.require("ds/plan")
     for W in (6, 10, 15):

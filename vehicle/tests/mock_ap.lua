@@ -59,7 +59,11 @@ function gps:primary_sensor() return 0 end
 
 rc = {}
 function rc:has_valid_input() return SIM.rc_ok end
-function rc:get_aux_cached(_) return SIM.sw end
+-- the DS switch is SIM.sw, any other aux function SIM.aux<number> (nil: no reading)
+function rc:get_aux_cached(fn)
+  if fn == SIM.params.DS_SW_FN then return SIM.sw end
+  return SIM["aux" .. fn]
+end
 function rc:get_channel(n)
   return { norm_input_dz = function() if n == 1 then return SIM.roll_in else return SIM.pitch_in end end }
 end

@@ -33,6 +33,7 @@ class Scenario:
     seed: int = 0
     T: float = 60.0
     start: str = "top"  # "top" of the planned loop, or "slope" (upwind of crest, crosswind)
+    start_hdg: float = 0.0  # slope start: heading offset, deg (180 = the other way along the crest)
     v0: float | None = None  # initial airspeed (default 2.2*Vc)
     mast_h: float = 2.5
     ctrl_hz: float = 50.0
@@ -98,7 +99,8 @@ def initial_state(sc: Scenario, host: LuaHost, fsm_params, site, wf: RidgeWind):
         s0 = -25.0
         h0 = float(wf.terrain_h(s0)) + 20.0
         p = np.array([s0 * lee[0], s0 * lee[1], -h0])
-        tangent = np.array([-lee[1], lee[0], 0.0])
+        a = math.radians(wf.lee_az + 90 + sc.start_hdg)
+        tangent = np.array([math.cos(a), math.sin(a), 0.0])
         lift = np.array([0, 0, -G])
     va = tangent * v0
     xb = tangent / np.linalg.norm(tangent)

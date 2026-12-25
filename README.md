@@ -61,12 +61,14 @@ Sample result: 10 m/s wind, a glider with Vc 16 m/s and L/D 20, 6 g limit.
    - `vehicle/scripts/ds_soar.lua` → `APM/scripts/`
    - `vehicle/scripts/modules/` → `APM/scripts/modules/`
    - the site file from `dsoar-site survey.csv --name mysite` → `APM/scripts/modules/ds_site.lua`
-3. Assign a 3-position switch to `RCx_OPTION 300`.
+3. Assign a 3-position switch to `RCx_OPTION 300`. Optional: a second one to `RCx_OPTION 301` with `DS_DIR_FN 301` for the loop direction.
 4. Optional, later stage: the wind station. Set `DS_WX_USE 1` and run `dsoar-wx --config my.yaml`. `uplink.url` points at mavlink-router or the MAVProxy `--out`.
    The bridge uses its own sysid (252) and sends no heartbeat.
 
 How engagement and release work:
 - **Engage:** fly FBWA, CRUISE or FBWB upwind above the crest, then switch high.
+- **Direction:** `DS_DIRN` 1 clockwise (default), -1 counter-clockwise, 0 automatic from the approach; the optional switch overrides it
+  (high, low, mid). It is fixed at engagement, and the GCS shows it.
 - **Exit:** switch mid. The aircraft leaves the loop upwind, trades its excess speed for height and releases in a steady glide
   at about 1.4·VC, after 20 s at the latest. `DS_MAXLOOPS` and low-energy exits do the same. Health exits (EKF, GPS, RC, fence, overrun)
   only climb out and level off, so they release still fast.

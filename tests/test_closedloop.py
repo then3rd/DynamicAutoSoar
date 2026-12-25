@@ -4,6 +4,7 @@ These are the P2 acceptance tests: sustained energy-neutral loops in adequate wi
 exits for every abort path."""
 
 import math
+from itertools import pairwise
 
 import pytest
 
@@ -193,3 +194,48 @@ def test_health_exit_stays_short():
         assert not r.crashed and states(r)[-2:] == ["EXIT", "STANDBY"]
         ts.append(r.transitions[-1][0])
     assert max(ts) < 12 + 4
+
+
+def turns(r, t0=0.0):
+    """True heading change in LOOP from time t0 on, in turns: positive is clockwise seen from above."""
+    yaw = [math.atan2(2 * (x["q1"] * x["q4"] + x["q2"] * x["q3"]), 1 - 2 * (x["q3"] ** 2 + x["q4"] ** 2))
+           for x in r.rows if x["state"] == 2 and x["t"] >= t0]
+    return sum(math.remainder(b - a, 2 * math.pi) for a, b in pairwise(yaw)) / (2 * math.pi)
+
+
+@pytest.mark.parametrize("dirn", [1, -1])
+@pytest.mark.parametrize("dir_from, lee_az, noise", [(270, 90, 0), (30, 220, 1)])
+def test_direction_seen_from_above(dirn, dir_from, lee_az, noise):
+    r = run(Scenario(W=10, T=25, dir_from=dir_from, lee_az=lee_az, noise=noise, params={"DIRN": dirn}))
+    print(r.summary(), turns(r))
+    assert not r.crashed and states(r) == ["ENTRY", "LOOP"] and r.rms_path < 0.05
+    assert turns(r) * dirn > 2.5
+
+
+@pytest.mark.parametrize("hdg, want", [(0, -1), (180, 1)])
+@pytest.mark.parametrize("noise", [0, 1])
+def test_auto_direction_follows_the_approach(hdg, want, noise):
+    r = run(Scenario(W=10, T=25, start="slope", start_hdg=hdg, noise=noise, params={"DIRN": 0}))
+    print(r.summary(), turns(r))
+    assert not r.crashed and states(r) == ["ENTRY", "LOOP"] and r.n_loops >= 2 and r.rms_path < 0.05
+    assert turns(r) * want > 2
+
+
+@pytest.mark.parametrize("change", [("P:DIRN", -1), ("P:DIRN", 0), ("dirn", -1)])
+def test_direction_change_waits_for_next_engagement(change):
+    # Exit, then engage again right after the handover: from further upwind (over 90 m) ENTRY gets too slow,
+    # with or without a direction change
+    exit_again = [(13.0, "sw", 1), (20.0, "sw", 2)]
+    ref = run(Scenario(W=10, T=45, events=exit_again))
+    r = run(Scenario(W=10, T=45, events=[(8.0, *change), *exit_again]))
+    print(r.summary(), turns(r, 20.0))
+    assert not r.crashed and states(r) == ["ENTRY", "LOOP", "EXIT", "STANDBY", "ENTRY", "LOOP"]
+    assert [x["y"] for x in r.rows if x["t"] < 20] == [x["y"] for x in ref.rows if x["t"] < 20]
+    assert turns(ref, 20.0) > 1
+    if change[1] == -1:
+        assert turns(r, 20.0) < -1
+
+
+def test_direction_change_in_loop_is_ignored():
+    ref, r = (run(Scenario(W=10, T=45, events=e)) for e in ([], [(15.0, "P:DIRN", -1)]))
+    assert r.rms_path == ref.rms_path < 0.02 and r.n_loops == ref.n_loops

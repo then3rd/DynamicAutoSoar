@@ -5,6 +5,7 @@
 -- th increases along the flight: th=0 climbing upwind across the layer (at centre height),
 -- th=90 top (upwind, high, in the wind), th=180 descending downwind across the layer,
 -- th=270 bottom (downwind, low, in the calm lee).
+-- Seen from above, dirn 1 turns clockwise and -1 counter-clockwise, for any wind direction.
 --
 -- Control: a vector field gives a desired ground-velocity direction that converges on the circle;
 -- the desired acceleration (curvature feed-forward + velocity-direction error) is turned into the

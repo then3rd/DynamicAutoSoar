@@ -19,6 +19,7 @@ from pymavlink import mavutil
 ROOT = Path(__file__).resolve().parents[2]
 AP = Path(os.environ.get("AP", ROOT / "external" / "ardupilot"))
 FBWA, LOITER = 5, 12
+DIR_FN = 301  # aux function of the direction switch, on RC10
 IGNORE = 65535  # RC_CHANNELS_OVERRIDE: leave this channel alone
 WALL_LIMIT = 400  # s, whole flight
 LOOPS = 5
@@ -36,6 +37,7 @@ class Pilot:
         self.t = self.turns = 0.0
         self.roll = self.pitch = 0.0  # stick, -1..1
         self.thr, self.sw = 1000, 1000
+        self.dir_sw = 0  # RC10, 0 = not sent
         self.auto = None  # (heading deg, height m, airspeed m/s) to fly with the sticks and throttle, or None
         self.yaw = self.pos = self.tas = self.ack = None
         self.texts, self.track = [], []
@@ -68,7 +70,7 @@ class Pilot:
                 self.thr = round(max(1000, min(2000, 1250 + 100 * (tas - self.tas))))
             self.m.mav.rc_channels_override_send(
                 1, 1, round(1500 + 500 * self.roll), round(1500 + 500 * self.pitch), self.thr, 1500,
-                *[IGNORE] * 4, self.sw, *[0] * 9)
+                *[IGNORE] * 4, self.sw, self.dir_sw, *[0] * 8)
 
     def until(self, cond, limit, what):
         t0 = self.t
@@ -86,12 +88,20 @@ class Pilot:
         return self.ack.result == 0
 
 
-def fly(pilot, leave):
+    def set_param(self, name, value):
+        self.m.mav.param_set_send(1, 1, name.encode(), value, mavutil.mavlink.MAV_PARAM_TYPE_REAL32)
+
+
+def fly(pilot, leave, dirn):
     p = pilot
     assert p.m.wait_heartbeat(timeout=60), "no heartbeat"
     p.m.mav.request_data_stream_send(1, 1, mavutil.mavlink.MAV_DATA_STREAM_ALL, 10, 1)
     p.said("SITL: DS params set", 30)
     p.said("DS: site", 60)
+    if dirn < 0:  # direction switch low, against DS_DIRN 1
+        p.set_param("RC10_OPTION", DIR_FN)
+        p.set_param("DS_DIR_FN", DIR_FN)
+        p.dir_sw = 1000
     p.m.mav.set_mode_send(1, mavutil.mavlink.MAV_MODE_FLAG_CUSTOM_MODE_ENABLED, FBWA)
     t0 = p.t
     while not p.arm():  # the EKF needs a while to pass the arming checks
@@ -109,10 +119,13 @@ def fly(pilot, leave):
     p.until(near_crest, 60, "return to the crest")
     print(f"{p.t:6.1f} engaging at N {p.pos[0]:.0f} E {p.pos[1]:.0f} h {p.pos[2]:.0f} m, {p.tas:.0f} m/s")
     p.auto, p.roll, p.pitch, p.thr, p.sw = None, 0, 0, 1000, 2000
+    p.said("DS: turning " + ("clockwise" if dirn > 0 else "counter-clockwise"), 5)
     p.said("DS: LOOP", 20)
     n, turns = len(p.texts), p.turns
     p.until(lambda: abs(p.turns - turns) > LOOPS + 1.5 or any("DS:" in s for s in p.texts[n:]), 120, "loops")
     assert not any("DS:" in s for s in p.texts[n:]), f"left LOOP after {p.turns - turns:.1f} turns: {p.texts[n:]}"
+    print(f"{p.t:6.1f} {p.turns - turns:+.1f} turns")
+    assert (p.turns - turns) * dirn > LOOPS
     if leave == "mode":
         p.m.mav.set_mode_send(1, mavutil.mavlink.MAV_MODE_FLAG_CUSTOM_MODE_ENABLED, LOITER)
         p.said("DS: released (mode)", 5, since=n)
@@ -135,15 +148,15 @@ def fly(pilot, leave):
 
 
 @pytest.mark.skipif(not (AP / "build" / "sitl" / "bin" / "arduplane").exists(), reason="ArduPlane SITL not built")
-@pytest.mark.parametrize("leave", ["mode", "mid"])
-def test_sitl_loops(tmp_path, leave):
+@pytest.mark.parametrize("leave, dirn", [("mode", 1), ("mid", 1), ("mid", -1)])
+def test_sitl_loops(tmp_path, leave, dirn):
     env = dict(os.environ, AP=str(AP), HEADLESS="1", SPEEDUP="20", WORK=str(tmp_path))
     pilot = Pilot()
     with open(tmp_path / "run_sitl.log", "w") as log:
         sitl = subprocess.Popen([ROOT / "tools" / "run_sitl.sh"], env=env, stdout=log, stderr=log,
                                 start_new_session=True)
         try:
-            fly(pilot, leave)
+            fly(pilot, leave, dirn)
         finally:
             sitl.terminate()
             try:

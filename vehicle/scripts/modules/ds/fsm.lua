@@ -8,7 +8,8 @@
 -- Input snapshot `s` fields:
 --   t (s), p, v (NED m, m/s, rel. EKF origin), q (body->NED quat), f_body (specific force, body m/s^2),
 --   tas (m/s), ekf_ok, gps_ok, rc_ok, mode_ok, fence_ok, overrun (bools), sw (0 low,1 mid,2 high),
---   stick (bool: pilot stick deflection), wx = {W=, dir_from=, age=} or nil (ignored unless WX_USE > 0)
+--   stick (bool: pilot stick deflection), wx = {W=, dir_from=, age=} or nil (ignored unless WX_USE > 0),
+--   dirn (optional: direction switch, 1, -1 or 0 like DIRN, which it overrides; only read at engagement)
 -- Output: { engage=bool, p=, q=, r= (deg/s), state=, reason=, log={...} }
 
 local g3 = require("ds/geom")
@@ -23,7 +24,8 @@ M.NAMES = { [0] = "STANDBY", "ENTRY", "LOOP", "EXIT", "ABORT" }
 
 M.DEFAULTS = {
   MODE = 2, VC = 16, LDMAX = 20, NMAX = 6, NPLAN = 4, DERATE = 0.8, NEXIT = 4, RMIN = 20, RMAX = 90, RSTEP = 0.1, AZSTEP = 5,
-  TILT = 30, ZOFS = 1.0, XOFS = 0, XMARG = 15, DIRN = 1,
+  TILT = 30, ZOFS = 1.0, XOFS = 0, XMARG = 15,
+  DIRN = 1, -- seen from above: 1 clockwise, -1 counter-clockwise, 0 whichever suits the motion at engagement
   WMIN = 5, WMAX = 25, WK = 1.0, WX_TMO = 5, WX_GRACE = 10, DIR_MAX = 30,
   VMIN_X = 14, VNE = 75, VMAX = 65, HMARG = 6, TPRED = 0.6, EMARG = 4, EDROP = 2, NEGLOOPS = 3,
   APP = 0.8, CAPL = 12, TAU = 0.35, ROLL_TC = 0.25, KN = 3, LIFTMIN = 0.3,
@@ -88,7 +90,7 @@ function M:replan(s, h_r, W, prev)
     if self.nplan < was then self.e_hist = {} end
   end
   if W then v = math.max(v, plan.v_expected(W, P.VC, P.LDMAX, P.NPLAN, P.DERATE)) end
-  self.L = plan.make(P, self.site, W and s.wx.dir_from, v, prev, self.zadj, self.nplan)
+  self.L = plan.make(P, self.site, W and s.wx.dir_from, v, prev, self.zadj, self.nplan, self.dirn)
 end
 
 function M:readiness(s)
@@ -198,7 +200,13 @@ function M:update(s)
       if ready then
         self:reset_loop_stats()
         local _, _, W = self:wind_status(s.wx)
+        self.dirn = s.dirn or P.DIRN -- held until the next engagement
         self:replan(s, h_r, W)
+        if self.dirn == 0 then
+          -- both directions fly the same circle: take the one the aircraft is already moving along
+          self.dirn = gd.project(self.L, s.p, s.v).v_t >= 0 and 1 or -1
+          self:replan(s, h_r, W)
+        end
         self:goto_state(M.ENTRY, "engage")
       else
         self.latched = true

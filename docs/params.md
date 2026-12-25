@@ -25,7 +25,8 @@ The parameter index order is fixed by `PARAM_ORDER` in `ds_soar.lua`. Only appen
 | ZOFS | 1.0 | loop centre height above the crest = shear-layer estimate, m (`dsoar-logs` suggests it) |
 | XOFS | 0 | loop centre distance downwind of the crest; 0 = R·cos(tilt) + XMARG |
 | XMARG | 15 | extra downwind margin, m |
-| DIRN | 1 | loop direction (±1) |
+| DIRN | 1 | loop direction seen from above: 1 clockwise · -1 counter-clockwise · 0 auto, the direction the aircraft is already moving along the loop. Read at engagement only: a change while DS is active waits for the next engagement |
+| DIR_FN | 0 | RC aux function of an optional 3-position direction switch that overrides DIRN (high clockwise, mid auto, low counter-clockwise); 0 = no switch. Use 301 (`RCx_OPTION 301`): the scripting functions are 300–307 and 300 is the DS switch. No reading from the switch = use DIRN |
 | WMIN, WMAX | 5, 25 | (this row to DIR_MAX, and DERATE: only with `WX_USE 1`) wind range to engage or continue, m/s (after WK) |
 | WK | 1.0 | station speed → upper-layer wind factor (`dsoar-logs` suggests it) |
 | WX_TMO | 5 | wind message older than this = stale (no engagement), s |
