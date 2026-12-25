@@ -31,6 +31,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 import numpy as np
+import serial
 
 from .closedloop import Result
 from .glider import G, quat_from_dcm
@@ -241,6 +242,9 @@ class Pilot:
 
 
 # --- radio -------------------------------------------------------------------------------------------
+RADIO = re.compile("edgetx|opentx|radiomaster|zorro", re.IGNORECASE)  # some keyboards are joysticks too
+
+
 class Radio(NamedTuple):
     sticks: tuple = (0.0, 0.0, 0.0)  # PicaSim channel order and signs
     ds: int = 0  # DS switch: 0 low, 1 mid, 2 high
@@ -256,23 +260,30 @@ class Joystick:
     negative = reversed."""
 
     def __init__(self, channels=(1, 2, 4, 5, 6, 7, 8), path: str | None = None):
-        if len(channels) != 7 or not all(1 <= abs(c) <= 8 for c in channels):
-            raise SystemExit("--channels needs seven channel numbers from 1 to 8 (negative = reversed)")
+        self.check(channels)
         every = sorted(map(str, Path("/dev/input/by-id").glob("*-event-joystick")))
-        name = re.compile("edgetx|opentx|radiomaster|zorro", re.IGNORECASE)  # some keyboards are joysticks too
-        found = [path] if path else [p for p in every if name.search(p)]
+        found = [path] if path else [p for p in every if RADIO.search(p)]
         if not found:
-            raise SystemExit("no radio found: switch it on, plug it in and choose 'USB Joystick (HID)' on it"
+            raise SystemExit("no radio found: switch it on, plug it in and choose 'USB Joystick (HID)' on it, "
+                             "or 'USB Serial (VCP)' for call-outs"
                              + "".join(f"\n  other joystick, use with --joystick: {p}" for p in every))
         self.channels, self.path, self.stop = channels, found[0], False
         self.dev = open(self.path, "rb", buffering=0)  # noqa: SIM115
         time.sleep(0.3)  # the kernel has no positions until the first reports arrive
+
+    @staticmethod
+    def check(channels) -> None:
+        if len(channels) != 7 or not all(1 <= abs(c) <= 8 for c in channels):
+            raise SystemExit("--channels needs seven channel numbers from 1 to 8 (negative = reversed)")
 
     def axis(self, ch: int) -> float:
         # EVIOCGABS: the present position, without the centre dead zone that /dev/input/js* adds
         raw = fcntl.ioctl(self.dev, 0x80184540 + abs(ch) - 1, bytes(24))
         x, lo, hi = struct.unpack_from("3i", raw)
         return math.copysign(1, ch) * (2 * (x - lo) / (hi - lo) - 1) if hi > lo else 0.0
+
+    def say(self, *sounds: str) -> None:
+        """A joystick cannot receive anything."""
 
     def read(self) -> Radio | None:
         """None once the session is over: stopped or unplugged."""
@@ -284,6 +295,88 @@ class Joystick:
             print(f"lost the radio: {e}")
             return None
         return Radio(tuple(sticks), round(ds) + 1, round(dirn), launch > 0.5, land > 0.5)
+
+
+class SerialRadio(Joystick):
+    """The same radio as a USB serial port, with radio/SCRIPTS/FUNCTIONS/dsoar.lua running on it. It sends CH1-8 as
+    text lines at about 20 Hz, slower than a joystick, but it can also play sounds."""
+
+    def __init__(self, channels, path: str):
+        self.check(channels)
+        self.channels, self.path, self.stop = channels, path, False
+        self.port = serial.Serial(path, 115200, timeout=0, write_timeout=0.1)
+        self.buf, self.ch, self.t = b"?", None, time.monotonic()  # "?": skip the first line, it can be cut off
+        while self.ch is None:
+            time.sleep(0.05)
+            try:
+                self.poll()
+            except OSError as e:
+                raise SystemExit(f"{path}: {e}. Check on the radio that the dsoar script runs and USB-VCP is set to "
+                                 "LUA (see README)") from None
+
+    def poll(self) -> None:
+        while data := self.port.read(4096):  # all of it: a backlog builds up while PicaSim loads
+            *lines, self.buf = (self.buf + data).split(b"\n")
+            for ln in lines:
+                if re.fullmatch(rb"(-?\d{1,4},){7}-?\d{1,4}", ln):
+                    self.ch, self.t = [int(x) / 1024 for x in ln.split(b",")], time.monotonic()
+        if time.monotonic() - self.t > 2.0:
+            raise OSError("no stick positions received")
+
+    def axis(self, ch: int) -> float:
+        return math.copysign(1, ch) * self.ch[abs(ch) - 1]
+
+    def say(self, *sounds: str) -> None:
+        try:
+            self.port.write("".join(f"{s}.wav\n" for s in sounds).encode())
+        except OSError as e:  # read() ends the session if the radio is gone
+            print(f"call-out failed: {e}")
+
+    def read(self) -> Radio | None:
+        try:
+            self.poll()
+        except OSError as e:
+            print(f"lost the radio: {e}")
+            return None
+        return super().read()
+
+
+def open_radio(channels, path: str | None = None) -> Joystick:
+    """Joystick or serial port, whichever USB mode was chosen on the radio."""
+    ports = [path] if path else [p for p in sorted(map(str, Path("/dev/serial/by-id").glob("*"))) if RADIO.search(p)]
+    ports = [p for p in ports if "/input/" not in p]
+    return SerialRadio(channels, ports[0]) if ports else Joystick(channels, path)
+
+
+# --- call-outs ---------------------------------------------------------------------------------------
+# Sound files under /SOUNDS/<language>/ on the radio, all from the standard EdgeTX voice packs; the comments say what
+# is heard. For your own words, put WAV files there and change the names.
+STATE_CALLS = {
+    "STANDBY": ("manual",),
+    "ENTRY": ("active",),
+    "LOOP": ("SCRIPTS/YAAPU/circle",),  # circle flight mode
+    "EXIT": ("deact",),  # deactivated
+    "ABORT": ("danger",),
+    "RIDGE": ("SCRIPTS/INAV/soarng",),  # soaring
+    "LAND": ("landin",),  # landing
+    "SEEK": ("auto",),
+}
+REASON_CALLS = {  # the last part of the state machine's reason
+    "terrain": ("SCRIPTS/YAAPU/minalt",),  # low altitude alert
+    "low": ("tolow",),  # too low
+    "high": ("tohigh",),  # too high
+    "slow": ("low", "speed"),
+    "vne": ("high", "speed"),
+    "energy reserve": ("low", "power"),
+    "energy falling": ("low", "power"),
+    "path error": ("SCRIPTS/INAV/lost",),
+    "capture timeout": ("SCRIPTS/INAV/lost",),
+    "take over": ("warnng", "manual"),  # warning, manual
+}
+
+
+def reason_call(reason: str) -> tuple:
+    return REASON_CALLS.get(reason.split(": ")[-1].split(",")[0], ())
 
 
 # --- run ---------------------------------------------------------------------------------------------
@@ -322,6 +415,7 @@ def run(link: Link, site: Site, params: dict, T: float = 120.0, h_engage: float 
                 reason = None
                 state, n_loop, sw, crashed, skip, air_t = 0, 0, 2, False, 3, t
                 log(f"t={t:6.1f} launched")
+                rc.say("fm-lch")  # flight mode launch
         try:
             batch = link.frame()
         except (TimeoutError, ConnectionError) as e:
@@ -357,6 +451,7 @@ def run(link: Link, site: Site, params: dict, T: float = 120.0, h_engage: float 
                 link.send("pause")
                 skip = math.inf
                 log(f"t={t:6.1f} down: flip the launch switch to fly again")
+                rc.say("SCRIPTS/YAAPU/landing")  # landing complete
         inputs = {"stick": False}
         if rc:
             w_pilot = np.zeros(3)
@@ -375,11 +470,17 @@ def run(link: Link, site: Site, params: dict, T: float = 120.0, h_engage: float 
             state = int(out.state)
             transitions.append((t, Fsm.NAMES[state], out.reason))
             log(f"t={t:6.1f} {Fsm.NAMES[state]} ({out.reason}) h={-p[2]:.0f} m tas={tas:.0f} m/s")
+            if rc:
+                rc.say(*STATE_CALLS[Fsm.NAMES[state]], *(reason_call(out.reason) if out.reason != reason else ()))
             if state == 1:
                 n_loop = 0
                 log(f"t={t:6.1f} turning {'clockwise' if fsm.L.dirn >= 0 else 'counter-clockwise'}")
+                if rc:
+                    rc.say("right" if fsm.L.dirn >= 0 else "left")
         elif rc and out.reason != reason:  # refused, waiting, holding
             log(f"t={t:6.1f} {Fsm.NAMES[state]}: {out.reason} h={-p[2]:.0f} m tas={tas:.0f} m/s")
+            if out.reason and "waiting" not in out.reason:
+                rc.say(*(("disabl",) if "not ready" in out.reason else ()), *reason_call(out.reason))
         reason = out.reason
         if fsm.last_loop is not None and int(fsm.last_loop.n) != n_loop and state == 2:
             n_loop = int(fsm.last_loop.n)
@@ -440,7 +541,8 @@ def main(argv=None):
     ap.add_argument("--wait", type=float, default=120.0, help="seconds to wait for PicaSim to finish loading")
     ap.add_argument("--T", type=float, help="flight time, s (default: 120, or until Ctrl-C with --rc)")
     ap.add_argument("--rc", action="store_true", help="launch and fly by hand with an RC transmitter on USB")
-    ap.add_argument("--joystick", help="with --rc: device path (default: the EdgeTX radio in /dev/input/by-id)")
+    ap.add_argument("--joystick", help="with --rc: device path, joystick or serial port (default: the EdgeTX radio in "
+                    "/dev/input/by-id or /dev/serial/by-id)")
     ap.add_argument("--channels", default="1,2,4,5,6,7,8", help="with --rc: aileron, elevator, rudder, DS switch, "
                     "direction switch, launch switch, LAND switch; negative = reversed; write --channels=-1,... (default: %(default)s)")
     ap.add_argument("--land", default="-40,0", help="landing point for the LAND switch: m downwind of the crest, m along "
@@ -457,7 +559,7 @@ def main(argv=None):
         ap.error(f"unknown plane {a.plane}: give --vc and --ld")
     vc, ld, gain = (d if x is None else x for x, d in zip((a.vc, a.ld, a.gain), AIRCRAFT.get(a.plane, (0, 0, 1))))
     params = {"VC": vc, "LDMAX": ld, "VMIN_X": 0.875 * vc} | {k.upper(): float(v) for k, v in (kv.split("=") for kv in a.set)}
-    rc = Joystick([int(c) for c in a.channels.split(",")], a.joystick) if a.rc else None
+    rc = open_radio([int(c) for c in a.channels.split(",")], a.joystick) if a.rc else None
     T = a.T if a.T is not None else math.inf if rc else 120.0
     if rc:
         print(f"radio: {rc.path}")

@@ -1,10 +1,14 @@
 """PicaSim bridge against a fake PicaSim: its text protocol over TCP in front of our own 6DOF and ridge wind."""
 
 import math
+import os
 import socket
 import struct
 import threading
+import tty
+from pathlib import Path
 
+import lupa
 import numpy as np
 import pytest
 
@@ -12,6 +16,7 @@ from dsoar.sim import picasim as ps
 from dsoar.sim.closedloop import site_table
 from dsoar.sim.glider import quat_from_euler, quat_to_dcm
 from dsoar.sim.glider6dof import Airframe6, Glider6
+from dsoar.sim.luahost import LuaHost
 from dsoar.sim.windfield import RidgeWind
 
 F = ps.FLIP
@@ -140,11 +145,14 @@ class ScriptedRadio:
     """Runs a generator of Radio values, one per read; it can look at the log lines so far."""
 
     def __init__(self, script):
-        self.log = []
+        self.log, self.said = [], []
         self.it = script(self.log)
 
     def read(self):
         return next(self.it, None)
+
+    def say(self, *sounds):
+        self.said += sounds
 
 
 def fly_rc(script, T=60.0):
@@ -155,7 +163,7 @@ def fly_rc(script, T=60.0):
     site = ps.Site(np.zeros(3), t["lee_az"], t["profile"], 11.0, wf.dir_from, (-30.0, 0.0))
     link, rc = ps.Link(port=fake.port), ScriptedRadio(script)
     try:
-        return ps.run(link, site, {"VC": 16, "LDMAX": 20}, T=T, log=rc.log.append, rc=rc), rc.log, fake
+        return ps.run(link, site, {"VC": 16, "LDMAX": 20}, T=T, log=rc.log.append, rc=rc), rc.log, fake, rc.said
     finally:
         link.close()
 
@@ -192,7 +200,7 @@ def test_rc_launch_and_sticks():
         assert not any("launched" in x for x in log)
         yield from [ps.Radio(sticks, launch=True)] * 40
 
-    res, log, fake = fly_rc(script)
+    res, log, fake, _ = fly_rc(script)
     assert sum("launched" in x for x in log) == 1 and fake.launches == 2  # one to put it at the launch point
     assert res.rows and all((r["ail"], r["ele"], r["rud"]) == sticks for r in res.rows)
 
@@ -209,13 +217,16 @@ def test_rc_engage_direction_and_exit(dirn):
         yield from until(log, "LAND", ps.Radio(ds=1, land=True))
         yield from until(log, "STANDBY", ps.Radio(land=True))
 
-    res, log, _ = fly_rc(script)
+    res, log, _, said = fly_rc(script)
     trans = [(n, r) for _, n, r in res.transitions]
     if trans[0] == ("SEEK", "waiting for DS: direction"):  # depends on the heading when the switch goes high
         trans.pop(0)
     assert trans == [
         ("ENTRY", "engage"), ("LOOP", "captured"), ("EXIT", "pilot"), ("RIDGE", "pilot"),
         ("LAND", "land switch"), ("STANDBY", "switch")]
+    calls = ["fm-lch", "active", "right" if dirn > 0 else "left", "SCRIPTS/YAAPU/circle", "deact", "SCRIPTS/INAV/soarng",
+             "landin", "manual"]
+    assert [x for x in said if x in calls] == calls
     assert any(x.endswith("turning " + ("clockwise" if dirn > 0 else "counter-clockwise")) for x in log)
 
 
@@ -246,7 +257,7 @@ def test_rc_crash_relaunch_and_latch():
         yield from [ps.Radio(ds=0)] * 3
         yield from until(log, "ENTRY", ps.Radio(ds=2))
 
-    res, _, fake = fly_rc(script)
+    res, _, fake, _ = fly_rc(script)
     assert fake.launches == 3 and not res.crashed
     assert [n for _, n, _ in res.transitions] == ["ENTRY"]
 
@@ -271,3 +282,63 @@ def test_joystick_channels(monkeypatch, tmp_path):
     assert js.read() is None
     with pytest.raises(SystemExit):
         ps.Joystick((1, 2, 3))
+
+
+def test_calls_cover_the_state_machine():
+    names = LuaHost().require("ds/fsm").NAMES
+    assert set(ps.STATE_CALLS) == set(names.values())
+    assert ps.reason_call("not ready: slow") == ("low", "speed")
+    assert ps.reason_call("path error, 3 tries") == ("SCRIPTS/INAV/lost",)
+    assert ps.reason_call("switch") == ()
+
+
+def test_serial_radio_with_the_radio_script():
+    """The real radio script in Lua, joined to SerialRadio by a pseudo terminal."""
+    master, slave = os.openpty()
+    tty.setraw(slave)
+    os.set_blocking(master, False)
+    played, lua = [], lupa.LuaRuntime()
+    g = lua.globals()
+
+    def serial_read():  # as in EdgeTX: up to a newline, or what there is
+        out = b""
+        while not out.endswith(b"\n"):
+            try:
+                out += os.read(master, 1)
+            except BlockingIOError:
+                break
+        return out.decode()
+
+    raw = [-1024, -512, 0, 1024, 1024, 0, -1024, 1024]
+    g.getOutputValue = lambda i: raw[i]
+    g.serialWrite = lambda s: os.write(master, s.encode())
+    g.serialRead, g.playFile = serial_read, played.append
+    run = lua.execute((Path(__file__).parents[1] / "radio/SCRIPTS/FUNCTIONS/dsoar.lua").read_text()).run
+    opened = threading.Event()
+
+    def radio():
+        while not opened.wait(0.02):
+            run()
+
+    th = threading.Thread(target=radio)
+    th.start()
+    try:
+        rc = ps.open_radio((1, 2, 4, 5, 6, 7, 8), os.ttyname(slave))
+    finally:
+        opened.set()
+        th.join()
+    assert isinstance(rc, ps.SerialRadio)
+    r = rc.read()
+    assert r.sticks == (-1, -0.5, 1) and (r.ds, r.dirn, r.launch, r.land) == (2, 0, False, True)
+    rc.say("low", "speed")
+    os.write(slave, b"SCRIPTS/par")  # a name that arrives in two parts
+    run()
+    os.write(slave, b"t.wav\n")
+    run()
+    assert played == ["low.wav", "speed.wav", "SCRIPTS/part.wav"]
+    rc.port.reset_input_buffer()
+    rc.t -= 5  # the script stopped
+    assert rc.read() is None
+    rc.port.close()
+    os.close(master)
+    os.close(slave)

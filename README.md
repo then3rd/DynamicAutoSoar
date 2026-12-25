@@ -77,6 +77,18 @@ Aileron or elevator past half travel also releases DS. PicaSim pauses 2 s after 
 launch or release the main switch must go low once before it engages. Ctrl-C ends the session and writes the CSV. For other
 channels use e.g. `--channels=1,-2,4,5,6,7,8` (same order as the table, negative = reversed).
 
+### Call-outs on the radio
+In USB serial mode the radio also speaks: launch, state changes, loop direction, why DS was refused, and alarms (low altitude, low
+speed, ...). The sticks then arrive at about 20 Hz instead of joystick rate, so use joystick mode if hand flying feels laggy. Set up once
+(EdgeTX 2.12 on a Zorro):
+
+1. Copy `radio/SCRIPTS/FUNCTIONS/dsoar.lua` to `/SCRIPTS/FUNCTIONS/` on the SD card, which also needs a standard EdgeTX voice pack in `/SOUNDS/en`.
+2. Load `edgetx_USB_DS.yml`, or add to your own model a special function: switch ON, Lua Script, `dsoar`, repeat ON.
+3. SYS > Hardware > Serial ports: set USB-VCP to LUA.
+
+Then choose "USB Serial (VCP)" instead of the joystick when plugging in; `--rc` finds either. The words are the nearest ones in the standard pack
+(LOOP is "circle flight mode"); `STATE_CALLS` and `REASON_CALLS` in `src/dsoar/sim/picasim.py` choose the files.
+
 ## Vehicle install
 1. Flash ArduPlane 4.7.x. Load `vehicle/params/ds_common.parm` (turns scripting on).
 2. Copy to the SD card:

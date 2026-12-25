@@ -1,5 +1,4 @@
 # TODO
-transmitter call-out feedback from sim e.g mode changes, alarms, etc
 
 ## P1
 - Front side loop
@@ -24,5 +23,6 @@ Learn wind direction based on crab vector/velocity
 - [x] Clockwise/Counter direction control (`DS_DIRN`, optional switch `DS_DIR_FN`)
 
 ## P2
+- [x] Transmitter call-outs from the sim: mode changes, alarms (USB serial mode, `radio/`)
 - [x] Seek a DS entry with the switch at HIGH, and again after a failed one (`SEEK`)
 - [x] Autonomous ridge soaring and landing approach (altitude loss) (`DS_RIDGE`, LAND switch `DS_LAND_FN`)

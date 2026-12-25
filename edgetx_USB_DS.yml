@@ -308,6 +308,11 @@ inputNames:
     val: Thr
   3:
     val: Rud
+customFn:
+  0:
+    swtch: "ON"
+    func: PLAY_SCRIPT
+    def: "dsoar,1,On"
 swashR:
   type: TYPE_NONE
   value: 0
