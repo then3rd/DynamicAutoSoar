@@ -43,6 +43,7 @@ class Scenario:
     glider: GliderParams = field(default_factory=GliderParams)
     events: list = field(default_factory=list)
     site_offset: float = 0.0  # survey error: surveyed terrain is this much higher than the real terrain
+    land: tuple | None = (-30.0, 0.0)  # landing point: m downwind of the crest, m along it
     noise: float = 0.0  # sensor error scale (sensors.py): 0 = ideal, 1 = realistic
 
 
@@ -70,9 +71,13 @@ class Result:
         return "\n".join(s)
 
 
-def site_table(wf: RidgeWind, offset: float = 0.0) -> dict:
+def site_table(wf: RidgeWind, offset: float = 0.0, land: tuple | None = (-30.0, 0.0)) -> dict:
+    """land: landing point, m downwind of the crest point and m along the crest."""
     prof = [[float(s), float(wf.terrain_h(s)) + offset] for s in range(-200, 501, 10)]
-    return {"name": "sim", "lee_az": wf.lee_az, "profile": prof}
+    t = {"name": "sim", "lee_az": wf.lee_az, "profile": prof}
+    if land:
+        t["land"] = {"s": land[0], "c": land[1], "h": float(wf.terrain_h(land[0])) + offset}
+    return t
 
 
 def station(wf: RidgeWind, mast_h: float) -> tuple[float, float]:
@@ -134,7 +139,7 @@ def run(sc: Scenario, csv_path: Path | None = None) -> Result:
     Site = host.require("ds/site")
     Fsm = host.require("ds/fsm")
     gd = host.require("ds/guidance")
-    site = Site.new(host.table(site_table(wf, sc.site_offset)), host.vec([0, 0, 0]))
+    site = Site.new(host.table(site_table(wf, sc.site_offset, sc.land)), host.vec([0, 0, 0]))
     params = {"VC": sc.glider.vc, "LDMAX": sc.glider.ld}
     params.update(sc.params)
     lparams = host.table(params)
@@ -145,7 +150,7 @@ def run(sc: Scenario, csv_path: Path | None = None) -> Result:
     gl = Glider(sc.glider, wf, p, v, q)
 
     flags = {"ekf_ok": True, "gps_ok": True, "rc_ok": True, "mode_ok": True, "fence_ok": True,
-             "overrun": False, "sw": 2, "stick": False}
+             "overrun": False, "sw": 2, "land": False, "stick": False}
     wx_frozen, wx_age, wx_last = False, 0.0, None
     W_override = None
     events = sorted(sc.events, key=lambda e: e[0])

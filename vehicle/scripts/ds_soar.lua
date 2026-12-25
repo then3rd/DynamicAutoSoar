@@ -9,9 +9,13 @@
    APM/scripts/modules/MAVLink/mavlink_msgs.lua, mavlink_msg_COMMAND_LONG.lua, mavlink_msg_COMMAND_ACK.lua
  Required firmware params: see vehicle/params/ds_common.parm.
 
- Engagement: fly FBWA/FBWB/CRUISE, put the DS switch (RCx_OPTION = DS_SW_FN, default 300) HIGH.
- Exit: switch MID slows down, levels off upwind above the crest and then releases (a few seconds).
- Release at once, in any state: switch LOW, any mode change, stick deflection > DS_STICK.
+ Fly FBWA/FBWB/CRUISE upwind of the crest, then use the main switch (RCx_OPTION = DS_SW_FN, default 300):
+   HIGH dynamic soaring, or ridge soaring until that is possible
+   MID  ridge soaring; from the loop it slows down and levels off first (DS_RIDGE 0: and then releases)
+   LOW  released at once. So do any mode change and a stick deflection > DS_STICK, in any state.
+ After a release, and after boot, the switch must go LOW before the script takes control again.
+ LAND switch (RCx_OPTION = DS_LAND_FN, default 302): HIGH loses height by the landing point in the site file and
+ holds there for the pilot to take over. It does not land. Off: back to what the main switch says.
  Loop direction: DS_DIRN, or a 3-position switch (RCx_OPTION = DS_DIR_FN, e.g. 301): HIGH clockwise,
  LOW counter-clockwise, MID automatic. Only read at engagement.
  DS_MODE: 0 off, 1 shadow (default: compute + log, never take control), 2 active.
@@ -38,9 +42,11 @@ local PARAM_ORDER = {
   "APP", "CAPL", "TAU", "ROLL_TC", "KN", "LIFTMIN",
   "MAXLOOPS", "ECAP", "EPATH", "CAPT_TMO", "EXIT_H", "EXIT_T", "ABORT_T",
   "WX_USE", "UNL_T", "EXIT_V", "EXIT_HMAX", "EXIT_TMO", "DIR_FN",
-}
+  "RIDGE", "LAND_FN", "RDG_H", "RDG_S", "RDG_LEG", "LAND_H",
+} -- 62 of the 63 that ArduPilot allows in a table
 local GLUE_DEFAULTS = {
   ENABLE = 1, MODE = 1, SW_FN = 300, GPS_MIN = 6, STICK = 0.5, WOVR_SPD = 0, WOVR_DIR = 0, RATE_HZ = 50, DIR_FN = 0,
+  LAND_FN = 302,
 }
 
 local function bind_param(name)
@@ -137,6 +143,8 @@ local function snapshot(P, t, dt)
   if sw_pos then sw = sw_pos end
   local dir_pos = P.DIR_FN > 0 and rc:get_aux_cached(math.floor(P.DIR_FN))
 
+  local land = P.LAND_FN > 0 and rc:get_aux_cached(math.floor(P.LAND_FN)) == 2
+
   local stick = false
   local rch = rc:get_channel(RCMAP_ROLL:get())
   local pch = rc:get_channel(RCMAP_PITCH:get())
@@ -154,7 +162,7 @@ local function snapshot(P, t, dt)
     f_body = v3(acc), tas = tas,
     ekf_ok = ahrs:healthy(), gps_ok = gps_status >= P.GPS_MIN, rc_ok = rc:has_valid_input(),
     mode = mode, fence_ok = fence:get_breaches() == 0, overrun = dt > 3.0 / P.RATE_HZ,
-    sw = sw, stick = stick, wx = wx, dirn = dir_pos and dir_pos - 1 or nil,
+    sw = sw, land = land, stick = stick, wx = wx, dirn = dir_pos and dir_pos - 1 or nil,
   }
 end
 
@@ -201,6 +209,7 @@ local function update()
     if not c then return update, 500 end -- wait for EKF origin
     site = Site.new(site_t, c)
     fsm = fsm_mod.new(read_params(), site)
+    fsm.latched = true -- a switch left on at boot must be cycled first
     gcs:send_text(MAV_SEVERITY.INFO, string.format("DS: site %s, crest NED %.0f %.0f %.0f", site.name, c.x, c.y, c.z))
   end
 

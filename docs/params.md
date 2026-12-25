@@ -7,7 +7,7 @@ The parameter index order is fixed by `PARAM_ORDER` in `ds_soar.lua`. Only appen
 |---|---|---|
 | ENABLE | 1 | 0 = script idle |
 | MODE | 1 | 0 off · 1 shadow (compute and log, never take control) · 2 active |
-| SW_FN | 300 | RC aux function of the 3-position DS switch (high engages, mid asks for a slow-down EXIT, low releases at once) |
+| SW_FN | 300 | RC aux function of the 3-position DS switch (high DS, mid ridge soaring, after a slow-down EXIT if in the loop, low releases at once) |
 | GPS_MIN | 6 | minimum GPS fix to engage or stay engaged (6 RTK fixed, 5 float, 3 3D) |
 | STICK | 0.5 | roll/pitch stick deflection that releases control immediately |
 | WX_USE | 0 | 0 = fly on onboard sensors only: loop along the crest normal, sized from the aircraft's own energy and airspeed (first loop at least for 2.7·VC), all wind checks off · 1 = require and use the ground-station wind (later stage) |
@@ -45,6 +45,12 @@ The parameter index order is fixed by `PARAM_ORDER` in `ds_soar.lua`. Only appen
 | CAPT_TMO | 15 | ENTRY timeout, s |
 | EXIT_V | 1.4 | exit: airspeed to slow down to before handing over, × VC (at least 1.15·VMIN_X) |
 | EXIT_HMAX | 60 | exit: excess speed is traded for height up to this height above the crest, m. Keep it below the altitude fence. If still fast there, it flies level until slow or EXIT_TMO: a heavy, slippery airframe (L/D 30) in 12–14 m/s wind needs about 120 to get down to EXIT_V |
+| RIDGE | 1 | 1 = ridge soaring: main switch at mid, while waiting for DS, and after DS · 0 = none: mid slows down and hands back, high refuses if DS is not ready |
+| LAND_FN | 302 | RC aux function of the 2-position LAND switch (`RCx_OPTION 302`); 0 = no switch. Needs a landing point in the site file |
+| RDG_H | 40 | ridge soaring: height above the crest it does not go much over, m. Excess goes into speed, then it moves out of the lift |
+| RDG_S | 15 | ridge soaring: distance upwind of the crest, m. Moves further out by itself when low, to keep 2·HMARG + 3 m from the slope |
+| RDG_LEG | 140 | ridge soaring: leg length along the crest, m, centred on the crest point. The slope is taken to look like the surveyed profile all along it, and turns go up to 70 m past each end |
+| LAND_H | 15 | LAND: height to hold above the landing point, m. Releases below half of it |
 | EXIT_TMO | 20 | exit: hand over after this long at the latest, s |
 | EXIT_H, EXIT_T, ABORT_T | 12, 8, 2 | exit: height above crest m that comes before slowing down. Health exits (`ekf`, `gps`, `rc`, `fence`, `overrun`) do not slow down: they level off below 2·EXIT_H and release still fast, wings level and heading upwind, after EXIT_T s at the latest. Maximum abort pull s |
 

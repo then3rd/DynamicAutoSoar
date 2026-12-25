@@ -8,8 +8,10 @@ SCR_VM_I_COUNT   200000
 # main loop rate (takes effect on reboot; 300 is fine on an H7)
 SCHED_LOOP_RATE  300
 
-# --- DS engage switch: 3-position switch on a spare channel, aux function 300 (= DS_SW_FN) ---
+# --- main switch: 3-position switch on a spare channel, aux function 300 (= DS_SW_FN) ---
 RC9_OPTION       300
+# --- LAND switch: 2-position, aux function 302 (= DS_LAND_FN) ---
+RC11_OPTION      302
 
 # --- scripted rate control ---
 # commanded rates are clipped to these (deg/s): 12 g at 30 m/s needs ~225 deg/s pitch

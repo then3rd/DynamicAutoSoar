@@ -208,6 +208,44 @@ mixData:
     flightModes: 000000000
     offset: 0
     name: Launch
+  - destCh: 7
+    srcRaw: MAX
+    weight: -100
+    swtch: SE0
+    curve:
+      type: 0
+      value: 0
+    delayPrec: 0
+    delayUp: 0
+    delayDown: 0
+    speedPrec: 0
+    speedUp: 0
+    speedDown: 0
+    carryTrim: 0
+    mltpx: ADD
+    mixWarn: 0
+    flightModes: 000000000
+    offset: 0
+    name: Soar
+  - destCh: 7
+    srcRaw: MAX
+    weight: 100
+    swtch: SE2
+    curve:
+      type: 0
+      value: 0
+    delayPrec: 0
+    delayUp: 0
+    delayDown: 0
+    speedPrec: 0
+    speedUp: 0
+    speedDown: 0
+    carryTrim: 0
+    mltpx: ADD
+    mixWarn: 0
+    flightModes: 000000000
+    offset: 0
+    name: Land
 expoData:
   - srcRaw: Ail
     scale: 0

@@ -12,6 +12,7 @@ from dsoar.planner.sizing import operating_point
 from dsoar.sim.closedloop import Scenario, run
 from dsoar.sim.glider import GliderParams
 from dsoar.sim.picasim import AIRCRAFT
+from dsoar.sim.windfield import RidgeWind
 
 
 def states(res):
@@ -65,7 +66,7 @@ def test_stick_override():
 
 
 def test_wind_drop_exits_safely():
-    r = run(Scenario(W=10, T=45, params=WX, events=[(15.0, "W", 3.0)]))
+    r = run(Scenario(W=10, T=45, params={**WX, "RIDGE": 0}, events=[(15.0, "W", 3.0)]))
     assert not r.crashed and "EXIT" in states(r) and states(r)[-1] == "STANDBY"
     assert r.min_clear > 5
 
@@ -84,12 +85,12 @@ def test_stale_wind_exits():
 
 
 def test_too_little_wind_never_engages():
-    r = run(Scenario(W=3, T=3, params=WX))
+    r = run(Scenario(W=3, T=3, params={**WX, "RIDGE": 0}))
     assert states(r) == ["STANDBY"] and "wind low" in reasons(r)[0]
 
 
 def test_terrain_margin_abort():
-    r = run(Scenario(W=10, T=20, events=[(6.0, "P:HMARG", 45.0)]))
+    r = run(Scenario(W=10, T=20, params={"RIDGE": 0}, events=[(6.0, "P:HMARG", 45.0)]))
     assert "ABORT" in states(r) and not r.crashed
     assert states(r)[-1] in ("EXIT", "STANDBY")
 
@@ -150,7 +151,7 @@ MID, LOOPS2 = {"events": [(13.0, "sw", 1)]}, {"params": {"MAXLOOPS": 2}}
 ])
 def test_exit_hands_over_in_steady_flight(W, dirn, noise, how, plane):
     vc, ld, _ = AIRCRAFT[plane] if plane else (16, 20, 1)
-    params = {"VMIN_X": 0.875 * vc, "DIRN": dirn, **how.get("params", {})}
+    params = {"RIDGE": 0, "VMIN_X": 0.875 * vc, "DIRN": dirn, **how.get("params", {})}
     r = run(Scenario(W=W, T=42 if W == 14 else 34, noise=noise, seed=1, glider=GliderParams(vc=vc, ld=ld), **{**how, "params": params}))
     assert not r.crashed and states(r) == ["ENTRY", "LOOP", "EXIT", "STANDBY"]
     assert reasons(r)[-1] == ("pilot" if "events" in how else "max loops")
@@ -171,7 +172,7 @@ def test_exit_hands_over_in_steady_flight(W, dirn, noise, how, plane):
 
 
 def test_exit_time_limit():
-    r = run(Scenario(W=10, T=22, params={"EXIT_HMAX": 15, "EXIT_TMO": 6}, events=[(12.0, "sw", 1)]))
+    r = run(Scenario(W=10, T=22, params={"RIDGE": 0, "EXIT_HMAX": 15, "EXIT_TMO": 6}, events=[(12.0, "sw", 1)]))
     ex, after = handover(r)
     path, roll = attitude(after[0])
     assert after[0]["t"] - ex[0]["t"] == pytest.approx(6, abs=0.1) and not r.crashed
@@ -226,8 +227,8 @@ def test_direction_change_waits_for_next_engagement(change):
     # Exit, then engage again right after the handover: from further upwind (over 90 m) ENTRY gets too slow,
     # with or without a direction change
     exit_again = [(13.0, "sw", 1), (20.0, "sw", 2)]
-    ref = run(Scenario(W=10, T=45, events=exit_again))
-    r = run(Scenario(W=10, T=45, events=[(8.0, *change), *exit_again]))
+    ref = run(Scenario(W=10, T=45, params={"RIDGE": 0}, events=exit_again))
+    r = run(Scenario(W=10, T=45, params={"RIDGE": 0}, events=[(8.0, *change), *exit_again]))
     print(r.summary(), turns(r, 20.0))
     assert not r.crashed and states(r) == ["ENTRY", "LOOP", "EXIT", "STANDBY", "ENTRY", "LOOP"]
     assert [x["y"] for x in r.rows if x["t"] < 20] == [x["y"] for x in ref.rows if x["t"] < 20]
@@ -259,7 +260,7 @@ def test_health_exit_is_level_and_clear_of_the_hill(fault, W, t0):
     ({"v0": 30, "pos": (-25, 60)}, None),
 ])
 def test_engages_only_from_within_reach(where, why):
-    r = run(Scenario(W=10, T=20 if why is None else 1, start="slope", params={"DIRN": 0}, **where))
+    r = run(Scenario(W=10, T=20 if why is None else 1, start="slope", params={"RIDGE": 0, "DIRN": 0}, **where))
     if why:
         assert states(r) == ["STANDBY"] and reasons(r) == ["not ready: " + why]
     else:
@@ -271,3 +272,114 @@ def test_small_airframe_in_gusts():
     r = run(Scenario(W=10, T=30, gust_sigma=0.15, dir_sigma=10, seed=7, params={"VMIN_X": 0.875 * vc},
                      glider=GliderParams(vc=vc, ld=ld)))
     assert not r.crashed and r.n_loops >= 4
+
+
+# --- ridge soaring and LAND ---------------------------------------------------------------------------------
+MAIN_MID = (0.0, "sw", 1)
+LAND_H = float(RidgeWind().terrain_h(-30.0)) + 15  # height rel. crest that LAND holds at the default landing point
+
+
+def soar(W, T, events=(), plane=None, noise=0, gust=0.0, params=None, **kw):
+    """Start on the windward side, near the crest, with the main switch at MID."""
+    vc, ld, _ = AIRCRAFT[plane] if plane else (16, 20, 1)
+    r = run(Scenario(W=W, T=T, start="slope", v0=1.4 * vc, noise=noise, gust_sigma=gust, dir_sigma=10 if gust else 0,
+                     seed=2, glider=GliderParams(vc=vc, ld=ld), events=[MAIN_MID, *events],
+                     params={"VMIN_X": 0.875 * vc, **(params or {})}, **kw))
+    print(r.summary())
+    return r, vc
+
+
+@pytest.mark.parametrize("W, noise, gust, plane", [
+    (8, 0, 0, None), (10, 1, 0.15, None), (14, 1, 0.15, None), (10, 1, 0.15, "Ahi")])
+def test_ridge_soaring_is_sustained(W, noise, gust, plane):
+    r, vc = soar(W, 180, plane=plane, noise=noise, gust=gust)
+    assert not r.crashed and states(r) == ["RIDGE"]
+    late = [x for x in r.rows if x["t"] > 60]
+    assert min(x["h"] for x in late) > 4 and max(x["s"] for x in r.rows) < 0
+    assert sum(x["h"] for x in late[-3000:]) > sum(x["h"] for x in late[:3000]) - 3 * 3000  # not sinking
+    assert min(x["tas"] for x in r.rows) > 0.8 * vc and r.min_clear > 12
+    assert max(abs(x["x"]) for x in r.rows) < 130  # wind from the west: the crest runs north
+
+
+def test_ridge_height_is_limited():
+    r, _ = soar(14, 120, params={"RDG_H": 10})
+    assert states(r) == ["RIDGE"] and max(x["h"] for x in r.rows if x["t"] > 40) < 20
+
+
+@pytest.mark.parametrize("W, dirn", [(10, 1), (10, -1), (14, 1)])
+def test_ridge_to_loop_and_back(W, dirn):
+    r, _ = soar(W, 130, [(37.0, "sw", 2), (100.0, "sw", 1)], noise=1, params={"DIRN": dirn})
+    assert not r.crashed and states(r) == ["RIDGE", "ENTRY", "LOOP", "EXIT", "RIDGE"]
+    assert reasons(r)[-2:] == ["pilot", "pilot"] and r.n_loops >= 2
+
+
+def test_loop_ended_by_itself_goes_on_soaring_until_switched_again():
+    r, _ = soar(10, 160, [(1.0, "sw", 2), (100.0, "sw", 1), (102.0, "sw", 2)], params={"MAXLOOPS": 2})
+    s = states(r)
+    assert not r.crashed and s[:9] == ["RIDGE", *["ENTRY", "LOOP", "EXIT", "RIDGE"] * 2]
+    assert r.transitions[4][1:] == ("RIDGE", "max loops") and r.transitions[5][0] > 102
+
+
+def test_never_enters_slow_against_the_loop_direction():
+    # flying the wrong way for DIRN 1 at this speed, a direct entry hits the hill
+    r = run(Scenario(W=10, T=40, start="slope", v0=22.4))
+    assert not r.crashed and states(r)[:3] == ["RIDGE", "ENTRY", "LOOP"]
+
+
+@pytest.mark.parametrize("W, noise, gust, plane, land_t", [
+    (8, 1, 0.15, None, 60), (10, 1, 0.15, None, 60), (14, 0, 0, None, 60), (10, 0, 0, "Ahi", 60)])
+def test_land_comes_down_and_holds(W, noise, gust, plane, land_t):
+    r, vc = soar(W, land_t + 120, [(land_t, "land", True)], plane=plane, noise=noise, gust=gust)
+    assert not r.crashed and states(r) == ["RIDGE", "LAND"]
+    hold = [x for x in r.rows if x["t"] > land_t + 60]
+    mean = sum(x["h"] for x in hold) / len(hold)
+    print(f"hold {mean:.1f}, wanted {LAND_H:.1f}")
+    assert mean < r.rows[int(land_t * 50)]["h"] - 5 and -5 < mean - LAND_H < 12
+    assert min(x["tas"] for x in r.rows) > 0.8 * vc and r.min_clear > 12
+
+
+@pytest.mark.parametrize("W", [8, 14])  # at 14 the exit ends far upwind
+def test_land_from_loop_then_off(W):
+    r = run(Scenario(W=W, T=150, noise=1, seed=1, events=[(12.0, "land", True), (100.0, "sw", 1), (130.0, "land", False)]))
+    print(r.summary())
+    assert not r.crashed and states(r) == ["ENTRY", "LOOP", "EXIT", "LAND", "RIDGE"]
+    assert reasons(r)[2] == "land switch" and r.transitions[4][0] == pytest.approx(130, abs=0.03)
+    assert all(abs(x["h"] - LAND_H) < 12 for x in r.rows if 100 < x["t"] < 130)
+
+
+def test_land_without_landing_point_is_ignored():
+    r, _ = soar(10, 30, [(10.0, "land", True)], land=None)
+    assert states(r) == ["RIDGE"]
+
+
+@pytest.mark.parametrize("land", [False, True])
+@pytest.mark.parametrize("event, why", [(("sw", 0), "switch"), (("stick", True), "stick"), (("mode_ok", False), "mode")])
+def test_soaring_override_is_immediate_and_latched(event, why, land):
+    name, value = event
+    back = [(20.0, name, 1 if name == "sw" else not value)] if name != "sw" else []
+    r, _ = soar(10, 25, [(5.0, "land", land), (15.0, name, value), *back])
+    t, n, reason = r.transitions[-1]
+    assert (n, reason) == ("STANDBY", why) and t == pytest.approx(15.0, abs=0.03)
+
+
+@pytest.mark.parametrize("land", [False, True])
+@pytest.mark.parametrize("fault, why", [(("gps_ok", False), "gps"), (("overrun", True), "overrun")])
+def test_soaring_health_fault_releases_level_and_upwind(fault, why, land):
+    for t0 in (30.0, 34.0, 38.0):
+        r, _ = soar(10, t0 + 12, [(15.0, "land", land), (t0, *fault)], noise=1)
+        t, n, reason = r.transitions[-1]
+        assert not r.crashed and (n, reason) == ("STANDBY", why) and t - t0 < 8.1
+        x = next(x for x in r.rows if x["state"] == 0)
+        assert abs(attitude(x)[1]) < 15 and x["ve"] < 5
+
+
+@pytest.mark.parametrize("land", [False, True])
+def test_soaring_without_lift_hands_over(land):
+    r, _ = soar(10, 100, [(10.0, "land", land), (30.0, "W", 0.0)])
+    x = next(x for x in r.rows if x["t"] > 30 and x["state"] == 0)
+    assert states(r)[-1] == "STANDBY" and reasons(r)[-1] == "low" and x["clear"] > 15
+
+
+def test_refusal_at_mid_does_not_block_high():
+    r = run(Scenario(W=10, T=8, params={"RDG_S": 500}, events=[(0.0, "sw", 1), (0.5, "sw", 2)]))
+    assert states(r) == ["STANDBY", "ENTRY", "LOOP"]

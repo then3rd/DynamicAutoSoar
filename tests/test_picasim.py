@@ -152,7 +152,7 @@ def fly_rc(script, T=60.0):
     fake = FakePicaSim(wf, speed=25.0)
     fake.start()
     t = site_table(wf)
-    site = ps.Site(np.zeros(3), t["lee_az"], t["profile"], 11.0, wf.dir_from)
+    site = ps.Site(np.zeros(3), t["lee_az"], t["profile"], 11.0, wf.dir_from, (-30.0, 0.0))
     link, rc = ps.Link(port=fake.port), ScriptedRadio(script)
     try:
         return ps.run(link, site, {"VC": 16, "LDMAX": 20}, T=T, log=rc.log.append, rc=rc), rc.log, fake
@@ -205,11 +205,17 @@ def test_rc_engage_direction_and_exit(dirn):
         yield from [ps.Radio()] * 5
         yield from until(log, "LOOP", ps.Radio(ds=2, dirn=dirn))
         yield from [ps.Radio(ds=2, dirn=-dirn)] * 100  # only read at engagement
-        yield from until(log, "STANDBY", ps.Radio(ds=1, dirn=dirn))
+        yield from until(log, "RIDGE (pilot)", ps.Radio(ds=1, dirn=dirn))
+        yield from until(log, "LAND", ps.Radio(ds=1, land=True))
+        yield from until(log, "STANDBY", ps.Radio(land=True))
 
     res, log, _ = fly_rc(script)
-    assert [(n, r) for _, n, r in res.transitions] == [
-        ("ENTRY", "engage"), ("LOOP", "captured"), ("EXIT", "pilot"), ("STANDBY", "pilot")]
+    trans = [(n, r) for _, n, r in res.transitions]
+    if dirn < 0:  # launched against the loop direction: soars until it goes the right way
+        assert trans.pop(0) == ("RIDGE", "waiting for DS: direction")
+    assert trans == [
+        ("ENTRY", "engage"), ("LOOP", "captured"), ("EXIT", "pilot"), ("RIDGE", "pilot"),
+        ("LAND", "land switch"), ("STANDBY", "switch")]
     assert any(x.endswith("turning " + ("clockwise" if dirn > 0 else "counter-clockwise")) for x in log)
 
 
@@ -237,7 +243,7 @@ def test_rc_crash_relaunch_and_latch():
         log.clear()
         yield from [ps.Radio(ds=2, launch=True)] * 40  # DS switch still high: must not engage
         assert any("launched" in x for x in log) and not any("ENTRY" in x for x in log)
-        yield from [ps.Radio(ds=1)] * 3
+        yield from [ps.Radio(ds=0)] * 3
         yield from until(log, "ENTRY", ps.Radio(ds=2))
 
     res, _, fake = fly_rc(script)
@@ -257,10 +263,10 @@ def test_joystick_channels(monkeypatch, tmp_path):
     path.touch()
     r = ps.Joystick(path=str(path)).read()
     assert r.sticks == pytest.approx((-1, -0.5, 1), abs=1e-2)
-    assert (r.ds, r.dirn, r.launch) == (2, 0, False)
-    js = ps.Joystick((-1, 2, 4, -5, 7, 8), str(path))
+    assert (r.ds, r.dirn, r.launch, r.land) == (2, 0, False, True)
+    js = ps.Joystick((-1, 2, 4, -5, 7, 8, 7), str(path))
     r = js.read()
-    assert r.sticks[0] == 1 and (r.ds, r.dirn, r.launch) == (0, -1, True)
+    assert r.sticks[0] == 1 and (r.ds, r.dirn, r.launch, r.land) == (0, -1, True, False)
     js.stop = True
     assert js.read() is None
     with pytest.raises(SystemExit):

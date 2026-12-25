@@ -60,7 +60,7 @@ def test_missing_site_blocks_arming(tmp_path):
 
 
 def test_mid_switch_slows_down_then_releases(tmp_path):
-    r = run_glue(Scenario(W=10, T=28), tmp_path, events=[(2.0, "sw", 2), (12.0, "sw", 1)])
+    r = run_glue(Scenario(W=10, T=28), tmp_path, events=[(0.0, "param:DS_RIDGE", 0), (2.0, "sw", 2), (12.0, "sw", 1)])
     assert not r.crashed
     assert r.enable_calls == [5, 255]
     assert r.texts.index("DS: EXIT (pilot)") < r.texts.index("DS: released (pilot)")
@@ -87,3 +87,28 @@ def test_direction_switch(tmp_path, pos, dirn, want):
 def test_direction_switch_off_by_default(tmp_path):
     r = run_glue(Scenario(W=10, T=5), tmp_path, events=[(0.0, "aux301", 0), (0.0, "aux0", 0), (2.0, "sw", 2)])
     assert "DS: turning clockwise" in r.texts
+
+
+def test_mid_soars_and_land_switch_comes_down(tmp_path):
+    r = run_glue(Scenario(W=10, T=24, start="slope", v0=22), tmp_path, events=[
+        (2.0, "sw", 1), (12.0, "aux302", 2), (20.0, "aux302", 0), (22.0, "sw", 0)])
+    said = [t for t in r.texts if t.startswith(("DS: RIDGE", "DS: LAND", "DS: released"))]
+    assert not r.crashed and r.enable_calls == [5, 255]
+    assert said[0] == "DS: RIDGE (engage)" and "DS: LAND (land switch)" in said
+    assert said[-2:] == ["DS: RIDGE (land switch off)", "DS: released (switch)"]
+
+
+def test_mid_at_boot_does_not_take_over(tmp_path):
+    sc = Scenario(W=10, T=8, start="slope", v0=22)
+    assert run_glue(sc, tmp_path, events=[(0.0, "sw", 1)]).enable_calls == []
+    assert run_glue(sc, tmp_path, events=[(0.0, "sw", 1), (1.5, "sw", 0), (2.0, "sw", 1)]).enable_calls == [5]
+
+
+def test_land_without_landing_point(tmp_path):
+    r = run_glue(Scenario(W=10, T=8, start="slope", v0=22, land=None), tmp_path, events=[(2.0, "sw", 1), (5.0, "aux302", 2)])
+    assert "DS: RIDGE (LAND ignored: no landing point)" in r.texts and not any("DS: LAND" in t for t in r.texts)
+
+
+def test_shadow_mode_does_not_soar(tmp_path):
+    r = run_glue(Scenario(W=10, T=8, start="slope", v0=22), tmp_path, mode=1, events=[(2.0, "sw", 1), (5.0, "aux302", 2)])
+    assert "DS: RIDGE (engage)" in r.texts and r.enable_calls == []

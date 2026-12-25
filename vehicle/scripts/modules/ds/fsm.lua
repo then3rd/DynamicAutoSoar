@@ -2,12 +2,16 @@
 -- feeds it a sensor snapshot each cycle and applies the returned rate commands.
 --
 -- States: STANDBY -> ENTRY -> LOOP -> EXIT -> STANDBY, with ABORT (pull up) from any active state.
--- EXIT trades the excess speed for height and hands over in a steady glide. DS switch to MID asks for it.
--- Pilot override (DS switch low, stick input, base mode change) releases immediately from any state.
+-- RIDGE soars the windward side, LAND loses height by the landing point and holds there (ds/ridge.lua).
+-- The switches say what to fly: main MID RIDGE, main HIGH DS (RIDGE until it is ready), LAND on LAND. From the
+-- loop, EXIT comes first: it trades the excess speed for height. It leads to RIDGE or LAND, or with RIDGE = 0
+-- to STANDBY, and a health fault always to STANDBY.
+-- Pilot override (main switch low, stick input, base mode change) releases immediately from any state.
 --
 -- Input snapshot `s` fields:
 --   t (s), p, v (NED m, m/s, rel. EKF origin), q (body->NED quat), f_body (specific force, body m/s^2),
 --   tas (m/s), ekf_ok, gps_ok, rc_ok, mode_ok, fence_ok, overrun (bools), sw (0 low,1 mid,2 high),
+--   land (bool: LAND switch),
 --   stick (bool: pilot stick deflection), wx = {W=, dir_from=, age=} or nil (ignored unless WX_USE > 0),
 --   dirn (optional: direction switch, 1, -1 or 0 like DIRN, which it overrides; only read at engagement)
 -- Output: { engage=bool, p=, q=, r= (deg/s), state=, reason=, log={...} }
@@ -15,12 +19,13 @@
 local g3 = require("ds/geom")
 local gd = require("ds/guidance")
 local plan = require("ds/plan")
+local ridge = require("ds/ridge")
 
 local M = {}
 M.__index = M
 
-M.STANDBY, M.ENTRY, M.LOOP, M.EXIT, M.ABORT = 0, 1, 2, 3, 4
-M.NAMES = { [0] = "STANDBY", "ENTRY", "LOOP", "EXIT", "ABORT" }
+M.STANDBY, M.ENTRY, M.LOOP, M.EXIT, M.ABORT, M.RIDGE, M.LAND = 0, 1, 2, 3, 4, 5, 6
+M.NAMES = { [0] = "STANDBY", "ENTRY", "LOOP", "EXIT", "ABORT", "RIDGE", "LAND" }
 
 M.DEFAULTS = {
   MODE = 2, VC = 16, LDMAX = 20, NMAX = 6, NPLAN = 4, DERATE = 0.8, NEXIT = 4, RMIN = 20, RMAX = 90, RSTEP = 0.1, AZSTEP = 5,
@@ -33,6 +38,7 @@ M.DEFAULTS = {
   WX_USE = 0, -- 0: fly on onboard sensors only; 1: require and use the ground-station wind
   MAXLOOPS = 0, ECAP = 0.25, EPATH = 0.6, CAPT_TMO = 15, EXIT_H = 12, EXIT_T = 8, ABORT_T = 2,
   EXIT_V = 1.4, EXIT_HMAX = 60, EXIT_TMO = 20,
+  RIDGE = 1, RDG_H = 40, RDG_S = 15, RDG_LEG = 140, LAND_H = 15,
 }
 
 local G = gd.G
@@ -45,7 +51,7 @@ function M.new(params, site)
   for k, v in pairs(params or {}) do self.P[k] = v end
   self.site = site
   self.state = M.STANDBY
-  self.latched = false -- DS switch must leave HIGH before another engagement
+  self.latched = false -- main switch must go LOW (with RIDGE = 0: leave HIGH) before another engagement
   self:reset_loop_stats()
   return self
 end
@@ -115,6 +121,121 @@ function M:readiness(s)
   local v_ds = math.max(2.7 * P.VC, W and plan.v_expected(W, P.VC, P.LDMAX, P.NPLAN, P.DERATE) or 0)
   if radius(math.sqrt(s.tas ^ 2 + 2 * G * (h - P.ZOFS))) > 1.85 * radius(v_ds) then return false, "high" end
   return true, nil
+end
+
+-- what the switches ask for: "DS", "RIDGE", "LAND" or nil
+function M:wanted(s)
+  if s.sw == 0 then return nil end
+  if s.land and self.site.land then return "LAND" end
+  if s.sw == 2 then return "DS" end
+  return self.P.RIDGE > 0 and "RIDGE" or nil
+end
+
+local function health(s)
+  return not s.ekf_ok and "ekf" or not s.gps_ok and "gps" or not s.rc_ok and "rc" or not s.fence_ok and "fence"
+    or s.overrun and "overrun" or nil
+end
+
+-- RIDGE and LAND
+function M:ridge_readiness(s, land)
+  local P, site = self.P, self.site
+  local why = health(s)
+  if why then return false, why end
+  if not s.mode_ok then return false, "mode" end
+  if site.profile[1][1] > -P.RDG_S - 20 then return false, "no windward profile" end
+  if s.tas < 1.1 * P.VC then return false, "slow" end
+  local clr, s_r, h = site:clearance(s.p)
+  local h_min = land and ridge.land_height(P, site) - P.LAND_H / 2 or 0
+  if clr < 1.5 * P.HMARG or h < h_min + 2 then return false, "low" end
+  if s_r > math.min(h, 30) then return false, "lee" end
+  return true
+end
+
+function M:start_ridge(st, s, reason)
+  local _, _, h = self.site:clearance(s.p)
+  -- give up below this height. LAND off can come from a hold below the crest: allow for climbing back from there.
+  self.h_min = st == M.LAND and ridge.land_height(self.P, self.site) - self.P.LAND_H / 2 or math.min(0, h - 10)
+  if self.state ~= M.RIDGE and self.state ~= M.LAND then self.rdg = ridge.new(self.site) end
+  self.leaving = nil
+  self:goto_state(st, reason)
+end
+
+function M:start_ds(s, h_r)
+  local P = self.P
+  self:reset_loop_stats()
+  local _, _, W = self:wind_status(s.wx)
+  self.dirn = s.dirn or P.DIRN -- held until the next engagement
+  self:replan(s, h_r, W)
+  if self.dirn == 0 then
+    -- both directions fly the same circle: take the one the aircraft is already moving along
+    self.dirn = gd.project(self.L, s.p, s.v).v_t >= 0 and 1 or -1
+    self:replan(s, h_r, W)
+  end
+  self:goto_state(M.ENTRY, "engage")
+end
+
+-- Is this the moment to engage? With RIDGE there is no hurry: turning round in the lee when slow can hit the hill, so
+-- do not start against the way the loop turns unless fast. When already soaring, also wait for some energy, and for the
+-- crest point (where the loop is).
+function M:ds_moment(s)
+  local P, site = self.P, self.site
+  local ready, why = self:readiness(s)
+  if ready and P.RIDGE > 0 then
+    local _, h, c = site:to_ridge(s.p)
+    local v_a = g3.dot(s.v, site.along)
+    if (s.dirn or P.DIRN) * v_a > 0 and s.tas < 2.1 * P.VC then
+      ready, why = false, "direction"
+    elseif self.state == M.RIDGE then
+      if h < 4 or s.tas < 1.4 * P.VC then
+        ready, why = false, "low energy"
+      elseif math.abs(c) > 25 or math.abs(g3.dot(s.v, site.lee)) > 0.2 * math.abs(v_a) then
+        ready, why = false, "position"
+      end
+    end
+  end
+  self.ready, self.why = ready, why
+  return ready, why
+end
+
+-- RIDGE and LAND: transitions, then the desired acceleration and load limit (nil once the state is another one)
+function M:soar(s, clr, h_r)
+  local P = self.P
+  local want = self:wanted(s)
+  if not self.leaving then
+    local why = health(s) or clr < P.HMARG and "terrain" or h_r < self.h_min and "low"
+    if why then
+      self.leaving, self.reason = s.t, why
+    elseif want == "LAND" then
+      if self.state == M.RIDGE then self:start_ridge(M.LAND, s, "land switch") end
+    elseif self.state == M.LAND then
+      if P.RIDGE > 0 then
+        self:start_ridge(M.RIDGE, s, "land switch off")
+      else
+        self:goto_state(M.STANDBY, "land switch off")
+        self.latched = true
+      end
+    elseif want == "DS" and not self.ds_done then
+      local go, wait = self:ds_moment(s)
+      if go then
+        self:start_ds(s, h_r)
+      elseif not self.t_wait or s.t - self.t_wait > 10 then -- not every flicker of the reason
+        self.t_wait, self.reason = s.t, "waiting for DS: " .. wait
+      end
+    end
+  end
+  if want ~= "DS" then self.t_wait = nil end
+  if self.state ~= M.RIDGE and self.state ~= M.LAND then return end
+
+  local mode = self.leaving and "leave" or self.state == M.LAND and "land" or want == "DS" and not self.ds_done and "ds" or "ridge"
+  local a_des, nlim, level = self.rdg:guide(P, s, mode, s.dirn or P.DIRN)
+  if self.state == M.LAND and not self.leaving then
+    if self.rdg.holding then self.reason = "holding: take over" end
+  elseif self.leaving and (level and s.t > self.leaving or s.t - self.leaving > P.EXIT_T) then
+    self:goto_state(M.STANDBY, self.reason)
+    self.latched = true
+    return
+  end
+  return a_des, nlim
 end
 
 function M:goto_state(st, reason)
@@ -188,8 +309,11 @@ function M:update(s)
   local log = {}
   out.log = log
 
-  -- latch: after an exit/override, require the DS switch to leave HIGH before re-engaging
-  if s.sw < 2 then self.latched = false end
+  -- latch: after a release, require the main switch to go LOW before taking control again
+  if s.sw < (P.RIDGE > 0 and 1 or 2) then self.latched = false end
+  if s.sw < 2 then self.ds_done = false end
+  if s.land and not self.land_was and not self.site.land then self.reason = "LAND ignored: no landing point" end
+  self.land_was = s.land
 
   -- pilot override from any active state: immediate release, no manoeuvre
   if self.state ~= M.STANDBY and (s.sw == 0 or s.stick or not s.mode_ok or P.MODE == 0) then
@@ -204,27 +328,35 @@ function M:update(s)
 
   -- --- STANDBY --------------------------------------------------------
   if self.state == M.STANDBY then
-    local ready, why = self:readiness(s)
-    self.ready, self.why = ready, why
-    if s.sw == 2 and not self.latched then
-      if ready then
-        self:reset_loop_stats()
-        local _, _, W = self:wind_status(s.wx)
-        self.dirn = s.dirn or P.DIRN -- held until the next engagement
-        self:replan(s, h_r, W)
-        if self.dirn == 0 then
-          -- both directions fly the same circle: take the one the aircraft is already moving along
-          self.dirn = gd.project(self.L, s.p, s.v).v_t >= 0 and 1 or -1
-          self:replan(s, h_r, W)
-        end
-        self:goto_state(M.ENTRY, "engage")
+    local ready, why = self:ds_moment(s)
+    local want = self:wanted(s)
+    if want ~= self.refused then self.refused = nil end -- a refusal lasts until the switches ask for something else
+    if want and not self.latched and not self.refused then
+      if want == "DS" and ready then
+        self:start_ds(s, h_r)
       else
-        self.latched = true
-        self.reason = "not ready: " .. tostring(why)
+        local soar, why_not = false, nil
+        if want ~= "DS" or P.RIDGE > 0 then soar, why_not = self:ridge_readiness(s, want == "LAND") end
+        if soar then
+          self:start_ridge(want == "LAND" and M.LAND or M.RIDGE, s, "engage")
+        else
+          self.refused = want
+          self.reason = "not ready: " .. tostring(want == "DS" and why or why_not)
+        end
       end
     end
     out.state, out.reason = self.state, self.reason
     if self.state == M.STANDBY then return out end
+  end
+
+  -- --- RIDGE, LAND ------------------------------------------------------
+  if self.state == M.RIDGE or self.state == M.LAND then
+    local a_des, nlim = self:soar(s, log.clr, h_r)
+    if a_des then return self:command(s, a_des, nlim, out) end
+    if self.state == M.STANDBY then
+      out.state, out.reason = self.state, self.reason
+      return out
+    end
   end
 
   -- --- safety checks for active states --------------------------------
@@ -247,6 +379,7 @@ function M:update(s)
     elseif not wx_ok and (s.t - (self.last_wx_ok or s.t)) > P.WX_GRACE then why = wx_why
     elseif (s.tas * s.tas / (2 * G)) * 0.7 + h_r < P.EMARG then why = "energy reserve"
     elseif s.sw == 1 then why = "pilot"
+    elseif self:wanted(s) == "LAND" then why = "land switch"
     end
     if why then self:goto_state(M.EXIT, why) end
   end
@@ -304,6 +437,12 @@ function M:update(s)
     local done = steady and s.t - self.steady_t >= (self.quick and 0 or 1.0)
     local tmo = self.quick and P.EXIT_T or P.EXIT_TMO
     if done or s.t - self.t_state > tmo then
+      local land = self:wanted(s) == "LAND"
+      if not self.quick and (land or P.RIDGE > 0) and self:ridge_readiness(s, land) then
+        self.ds_done = s.sw == 2 -- DS ended by itself: not again until the switch leaves HIGH
+        self:start_ridge(land and M.LAND or M.RIDGE, s, self.reason)
+        return self:command(s, a_des, nlim, out)
+      end
       self:goto_state(M.STANDBY, self.reason)
       self.latched = true
       out.state, out.reason = self.state, self.reason
@@ -316,7 +455,13 @@ function M:update(s)
     return out
   end
 
+  return self:command(s, a_des, nlim, out)
+end
+
+-- fill in the output for an active state
+function M:command(s, a_des, nlim, out)
   local p, q, r, phi_e, along = self:fly_accel(s, a_des, nlim)
+  local log = out.log
   out.engage = true
   self.ncmd = along / G
   out.p, out.q, out.r = math.deg(p), math.deg(q), math.deg(r)

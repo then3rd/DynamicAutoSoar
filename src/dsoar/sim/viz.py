@@ -13,8 +13,8 @@ import numpy as np
 from .closedloop import Result
 from .windfield import RidgeWind
 
-STATES = ["STANDBY", "ENTRY", "LOOP", "EXIT", "ABORT"]  # fsm.lua M.NAMES
-STATE_COLORS = ["#bbbbbb", "#f2c14e", "#7fc8a9", "#5b8def", "#e4572e"]
+STATES = ["STANDBY", "ENTRY", "LOOP", "EXIT", "ABORT", "RIDGE", "LAND"]  # fsm.lua M.NAMES
+STATE_COLORS = ["#bbbbbb", "#f2c14e", "#7fc8a9", "#5b8def", "#e4572e", "#c9b6e4", "#d9a066"]
 
 
 def _plt():

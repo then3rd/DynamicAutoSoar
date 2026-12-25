@@ -57,7 +57,11 @@ def test_site_tool_roundtrip(tmp_path):
         n, e = s * math.cos(math.radians(lee_az)), s * math.sin(math.radians(lee_az))
         rows.append({"kind": "profile", "lat": lat0 + math.degrees(n / 6378137.0),
                      "lon": lon0 + math.degrees(e / (6378137.0 * math.cos(math.radians(lat0)))), "alt": alt0 + h})
-    site = build_site(rows, "test")
+    n, e = -25 * math.cos(math.radians(lee_az)) - 40 * math.sin(math.radians(lee_az)), \
+        -25 * math.sin(math.radians(lee_az)) + 40 * math.cos(math.radians(lee_az))  # 25 m upwind, 40 m along
+    rows.append({"kind": "land", "lat": lat0 + math.degrees(n / 6378137.0),
+                 "lon": lon0 + math.degrees(e / (6378137.0 * math.cos(math.radians(lat0)))), "alt": alt0 - 12})
+    site = build_site(rows, "test", lee_az)
     assert site["lee_az"] == pytest.approx(lee_az, abs=1)
     n, e = ne_offset(lat0, lon0, rows[3]["lat"], rows[3]["lon"])
     assert math.hypot(n, e) == pytest.approx(10, abs=0.01)
@@ -67,4 +71,5 @@ def test_site_tool_roundtrip(tmp_path):
     t = host.require("ds_site")
     s = host.require("ds/site").new(t, host.vec([0, 0, 0]))
     assert s.terrain_h(s, 30) == pytest.approx(-25, abs=0.2)
+    assert (s.land.s, s.land.c, s.land.h) == pytest.approx((-25, 40, -12), abs=0.1)
     assert s.terrain_h(s, 55) == pytest.approx(-40, abs=0.3)

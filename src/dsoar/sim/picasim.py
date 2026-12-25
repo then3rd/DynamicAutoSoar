@@ -149,9 +149,14 @@ class Site:
     profile: list
     wind: float
     dir_from: float
+    land: tuple | None = None  # landing point for the LAND switch: m downwind of the crest point, m along the crest
 
     def table(self) -> dict:
-        return {"name": "picasim", "lee_az": self.lee_az, "profile": self.profile}
+        t = {"name": "picasim", "lee_az": self.lee_az, "profile": self.profile}
+        if self.land:
+            s, c = self.land
+            t["land"] = {"s": s, "c": c, "h": float(np.interp(s, *zip(*self.profile)))}
+        return t
 
 
 def _bilinear(z: np.ndarray, cell: float, p: np.ndarray) -> np.ndarray:
@@ -241,16 +246,18 @@ class Radio(NamedTuple):
     ds: int = 0  # DS switch: 0 low, 1 mid, 2 high
     dirn: int = 0  # 1 clockwise, -1 counter-clockwise, 0 automatic
     launch: bool = False
+    land: bool = False
 
 
 class Joystick:
     """RC transmitter as a USB joystick (EdgeTX: CH1-8 are the axes, in order). Linux only.
 
-    channels: aileron, elevator, rudder, DS switch, direction switch, launch switch; negative = reversed."""
+    channels: aileron, elevator, rudder, DS switch, direction switch, launch switch, LAND switch;
+    negative = reversed."""
 
-    def __init__(self, channels=(1, 2, 4, 5, 6, 7), path: str | None = None):
-        if len(channels) != 6 or not all(1 <= abs(c) <= 8 for c in channels):
-            raise SystemExit("--channels needs six channel numbers from 1 to 8 (negative = reversed)")
+    def __init__(self, channels=(1, 2, 4, 5, 6, 7, 8), path: str | None = None):
+        if len(channels) != 7 or not all(1 <= abs(c) <= 8 for c in channels):
+            raise SystemExit("--channels needs seven channel numbers from 1 to 8 (negative = reversed)")
         every = sorted(map(str, Path("/dev/input/by-id").glob("*-event-joystick")))
         name = re.compile("edgetx|opentx|radiomaster|zorro", re.IGNORECASE)  # some keyboards are joysticks too
         found = [path] if path else [p for p in every if name.search(p)]
@@ -272,17 +279,19 @@ class Joystick:
         if self.stop:
             return None
         try:
-            *sticks, ds, dirn, launch = map(self.axis, self.channels)
+            *sticks, ds, dirn, launch, land = map(self.axis, self.channels)
         except OSError as e:
             print(f"lost the radio: {e}")
             return None
-        return Radio(tuple(sticks), round(ds) + 1, round(dirn), launch > 0.5)
+        return Radio(tuple(sticks), round(ds) + 1, round(dirn), launch > 0.5, land > 0.5)
 
 
 # --- run ---------------------------------------------------------------------------------------------
 def run(link: Link, site: Site, params: dict, T: float = 120.0, h_engage: float = 40.0,
         csv_path: Path | None = None, log=lambda s: None, gain: float = 1.0, rc=None) -> Result:
     """Fly for T seconds with `Pilot`, or with a person on `rc` (its read() gives a Radio, or None to finish)."""
+    if rc is None:
+        params = {**params, "RIDGE": 0}  # `Pilot` does the slope soaring
     lua = LuaHost()
     Fsm = lua.require("ds/fsm")
     lua_site = lua.require("ds/site").new(lua.table(site.table()), lua.vec([0, 0, 0]))
@@ -291,7 +300,7 @@ def run(link: Link, site: Site, params: dict, T: float = 120.0, h_engage: float 
     est, rates = Estimator(), RateLoop(gain)
     rows, transitions, loops, err = [], [], [], []
     t, state, n_loop, sw, crashed = 0.0, 0, 0, 1, False
-    idle, radio, skip = 0.0, Radio(launch=True), math.inf  # skip: frames to ignore, all of them before the first launch
+    reason, idle, radio, skip = None, 0.0, Radio(launch=True), math.inf  # skip: frames to ignore, all of them before the first launch
     link.frame()
     if rc:
         link.send("reset", "pause")
@@ -309,7 +318,8 @@ def run(link: Link, site: Site, params: dict, T: float = 120.0, h_engage: float 
             if radio.launch and not was.launch:
                 link.send("reset", "unpause")
                 est, rates, fsm = Estimator(), RateLoop(gain), Fsm.new(lua.table(params), lua_site)
-                fsm.latched = True  # a DS switch left high must be cycled first
+                fsm.latched = True  # a DS switch left on must go low first
+                reason = None
                 state, n_loop, sw, crashed, skip, air_t = 0, 0, 2, False, 3, t
                 log(f"t={t:6.1f} launched")
         try:
@@ -347,12 +357,12 @@ def run(link: Link, site: Site, params: dict, T: float = 120.0, h_engage: float 
                 link.send("pause")
                 skip = math.inf
                 log(f"t={t:6.1f} down: flip the launch switch to fly again")
-        was_sw, inputs = sw, {"stick": False}
+        inputs = {"stick": False}
         if rc:
             w_pilot = np.zeros(3)
             sw = 0 if s.agl < 0.3 else radio.ds
             # stick override as in ds_soar.lua, at the DS_STICK default
-            inputs = {"stick": max(map(abs, radio.sticks[:2])) > 0.5, "dirn": radio.dirn}
+            inputs = {"stick": max(map(abs, radio.sticks[:2])) > 0.5, "dirn": radio.dirn, "land": radio.land}
         else:
             w_pilot, ready = pilot.update(p, s.va, q, tas, f, float(np.hypot(*(s.v - s.va)[:2])))
             if state == 0:
@@ -368,8 +378,9 @@ def run(link: Link, site: Site, params: dict, T: float = 120.0, h_engage: float 
             if state == 1:
                 n_loop = 0
                 log(f"t={t:6.1f} turning {'clockwise' if fsm.L.dirn >= 0 else 'counter-clockwise'}")
-        elif rc and state == 0 and sw == 2 and was_sw != 2:
-            log(f"t={t:6.1f} DS refused ({out.reason}) h={-p[2]:.0f} m tas={tas:.0f} m/s")
+        elif rc and out.reason != reason:  # refused, waiting, holding
+            log(f"t={t:6.1f} {Fsm.NAMES[state]}: {out.reason} h={-p[2]:.0f} m tas={tas:.0f} m/s")
+        reason = out.reason
         if fsm.last_loop is not None and int(fsm.last_loop.n) != n_loop and state == 2:
             n_loop = int(fsm.last_loop.n)
             loops.append({**LuaHost.to_dict(fsm.last_loop), "t": t})
@@ -430,8 +441,10 @@ def main(argv=None):
     ap.add_argument("--T", type=float, help="flight time, s (default: 120, or until Ctrl-C with --rc)")
     ap.add_argument("--rc", action="store_true", help="launch and fly by hand with an RC transmitter on USB")
     ap.add_argument("--joystick", help="with --rc: device path (default: the EdgeTX radio in /dev/input/by-id)")
-    ap.add_argument("--channels", default="1,2,4,5,6,7", help="with --rc: aileron, elevator, rudder, DS switch, "
-                    "direction switch, launch switch; negative = reversed; write --channels=-1,... (default: %(default)s)")
+    ap.add_argument("--channels", default="1,2,4,5,6,7,8", help="with --rc: aileron, elevator, rudder, DS switch, "
+                    "direction switch, launch switch, LAND switch; negative = reversed; write --channels=-1,... (default: %(default)s)")
+    ap.add_argument("--land", default="-40,0", help="landing point for the LAND switch: m downwind of the crest, m along "
+                    "it; write --land=-40,0 (default: %(default)s)")
     ap.add_argument("--plane", default="Jart", help=f"aircraft PicaSim is running; known: {', '.join(AIRCRAFT)}")
     ap.add_argument("--vc", type=float, help="best-glide speed (default: from --plane)")
     ap.add_argument("--ld", type=float, help="best L/D (default: from --plane)")
@@ -449,6 +462,7 @@ def main(argv=None):
     if rc:
         print(f"radio: {rc.path}")
     site = load_site(a.data, a.scenery)
+    site.land = tuple(map(float, a.land.split(",")))
     print(f"site: lee_az {site.lee_az:.0f} deg, wind {site.wind:.0f} m/s from {site.dir_from:.0f} deg")
     link = Link(a.host, wait=a.wait)
     if rc:  # finish the loop and still write the CSV

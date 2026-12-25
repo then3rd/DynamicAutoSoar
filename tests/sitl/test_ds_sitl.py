@@ -2,7 +2,8 @@
 
 Runs tools/run_sitl.sh headless (real ArduPlane, ds_soar.lua and rate loops on the 6DOF ridge physics) and flies
 it over MAVLink as a pilot would: FBWA climb-out under power, engage from above and upwind of the crest, at least
-5 loops, then leave: a mode change must release at once, the DS switch to MID must slow down first. Loops are counted from the script's own DSL log records."""
+5 loops, then leave: a mode change must release at once, the main switch to MID must slow down first, then release (DS_RIDGE 0) or
+ridge soar, from where LAND comes down and holds. Loops are counted from the script's own DSL log records."""
 
 import math
 import os
@@ -20,6 +21,7 @@ ROOT = Path(__file__).resolve().parents[2]
 AP = Path(os.environ.get("AP", ROOT / "external" / "ardupilot"))
 FBWA, LOITER = 5, 12
 DIR_FN = 301  # aux function of the direction switch, on RC10
+LAND_ALT = -1.3  # LAND holds here, m rel. crest: DS_LAND_H above the landing point of gluesim.write_site
 IGNORE = 65535  # RC_CHANNELS_OVERRIDE: leave this channel alone
 WALL_LIMIT = 400  # s, whole flight
 LOOPS = 5
@@ -38,6 +40,7 @@ class Pilot:
         self.roll = self.pitch = 0.0  # stick, -1..1
         self.thr, self.sw = 1000, 1000
         self.dir_sw = 0  # RC10, 0 = not sent
+        self.land_sw = 1000  # RC11
         self.auto = None  # (heading deg, height m, airspeed m/s) to fly with the sticks and throttle, or None
         self.yaw = self.pos = self.tas = self.ack = None
         self.texts, self.track = [], []
@@ -70,7 +73,7 @@ class Pilot:
                 self.thr = round(max(1000, min(2000, 1250 + 100 * (tas - self.tas))))
             self.m.mav.rc_channels_override_send(
                 1, 1, round(1500 + 500 * self.roll), round(1500 + 500 * self.pitch), self.thr, 1500,
-                *[IGNORE] * 4, self.sw, self.dir_sw, *[0] * 8)
+                *[IGNORE] * 4, self.sw, self.dir_sw, self.land_sw, *[0] * 7)
 
     def until(self, cond, limit, what):
         t0 = self.t
@@ -98,6 +101,8 @@ def fly(pilot, leave, dirn):
     p.m.mav.request_data_stream_send(1, 1, mavutil.mavlink.MAV_DATA_STREAM_ALL, 10, 1)
     p.said("SITL: DS params set", 30)
     p.said("DS: site", 60)
+    if leave == "mid":
+        p.set_param("DS_RIDGE", 0)
     if dirn < 0:  # direction switch low, against DS_DIRN 1
         p.set_param("RC10_OPTION", DIR_FN)
         p.set_param("DS_DIR_FN", DIR_FN)
@@ -133,6 +138,27 @@ def fly(pilot, leave, dirn):
     p.sw, tas0 = 1500, p.tas
     p.said("DS: EXIT (pilot)", 2, since=n)
     t0 = p.t
+    if leave == "land":
+        p.said("DS: RIDGE (pilot)", 21, since=n)
+        t1 = p.t
+        p.until(lambda: p.t > t1 + 60, 70, "telemetry")
+        p.land_sw, t2 = 2000, p.t
+        p.said("DS: LAND (land switch)", 2, since=n)
+        p.said("holding: take over", 60, since=n)
+        t3 = p.t
+        p.until(lambda: p.t > t3 + 60, 70, "telemetry")
+        assert not any("released" in s for s in p.texts[n:]), p.texts[n:]
+        for name, a, b in (("ridge", t1 + 20, t2), ("hold", t3 + 20, p.t)):
+            x = [x for x in p.track if a <= x[0] <= b]
+            print(f"{name}: h {min(x[3] for x in x):.0f}..{max(x[3] for x in x):.0f} E {min(x[2] for x in x):.0f}.."
+                  f"{max(x[2] for x in x):.0f} N {min(x[1] for x in x):.0f}..{max(x[1] for x in x):.0f} "
+                  f"tas {min(x[4] for x in x):.1f}..{max(x[4] for x in x):.1f}")
+            assert max(x[2] for x in x) < 0 and min(x[4] for x in x) > 0.8 * VC
+        hold = [x[3] for x in p.track if x[0] > t3 + 20]
+        assert abs(sum(hold) / len(hold) - LAND_ALT) < 8
+        p.sw = 1000
+        p.said("DS: released (switch)", 2, since=n)
+        return
     p.said("DS: released (pilot)", 21, since=n)
     t1 = p.t
     p.until(lambda: p.t > t1 + 5, 10, "telemetry")  # sticks centred: FBWA glides on
@@ -148,7 +174,7 @@ def fly(pilot, leave, dirn):
 
 
 @pytest.mark.skipif(not (AP / "build" / "sitl" / "bin" / "arduplane").exists(), reason="ArduPlane SITL not built")
-@pytest.mark.parametrize("leave, dirn", [("mode", 1), ("mid", 1), ("mid", -1)])
+@pytest.mark.parametrize("leave, dirn", [("mode", 1), ("mid", 1), ("mid", -1), ("land", 1)])
 def test_sitl_loops(tmp_path, leave, dirn):
     env = dict(os.environ, AP=str(AP), HEADLESS="1", SPEEDUP="20", WORK=str(tmp_path))
     pilot = Pilot()

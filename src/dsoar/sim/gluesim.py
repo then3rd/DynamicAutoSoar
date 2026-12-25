@@ -28,8 +28,8 @@ def lua_literal(o) -> str:
     return repr(float(o))
 
 
-def write_site(dirpath: Path, wf: RidgeWind, origin: dict) -> None:
-    t = site_table(wf)
+def write_site(dirpath: Path, wf: RidgeWind, origin: dict, land: tuple | None = (-30.0, 0.0)) -> None:
+    t = site_table(wf, land=land)
     t.update({"crest_lat": origin["lat"], "crest_lon": origin["lon"], "crest_alt": origin["alt"]})
     (dirpath / "ds_site.lua").write_text("return " + lua_literal(t) + "\n")
 
@@ -49,7 +49,7 @@ def run_glue(sc: Scenario, site_dir: Path, events=(), wx_period: float | None = 
     wf = RidgeWind(W=sc.W, dir_from=sc.dir_from, lee_az=sc.lee_az, delta0=sc.delta0, seed=sc.seed)
     origin = {"lat": 35.0, "lon": -118.0, "alt": 1000.0}
     if with_site:
-        write_site(site_dir, wf, origin)
+        write_site(site_dir, wf, origin, sc.land)
 
     lua = LuaHost()
     lua.lua.execute(f'package.path = "{site_dir.as_posix()}/?.lua;" .. package.path')
