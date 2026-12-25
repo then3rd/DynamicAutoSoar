@@ -2,9 +2,13 @@
 default:
     @just --list
 
-# Install dependencies, including plotting
+# Install dependencies, including plotting and the TUI
 setup:
-    uv sync --extra viz
+    uv sync --extra viz --extra tui
+
+# Launch and watch the sims and the fleet from a terminal UI
+tui:
+    uv run --extra tui dsoar-tui
 
 # Run tests, e.g. `just test tests/test_picasim.py`
 test *args:

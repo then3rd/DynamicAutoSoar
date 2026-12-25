@@ -46,6 +46,7 @@ uv run dsoar-sim --W 10 --noise 1                    # realistic sensor errors (
 uv sync --extra viz && uv run dsoar-sim --W 10 --T 30 --plot --animate out/ds.gif   # figure + replay
 W=11 tools/run_picasim.sh --T 120  # same Lua in PicaSim; put its Linux AppImage in external/picasim first
 just picasim 11 --rc               # fly PicaSim yourself with an RC transmitter on USB, see below
+just tui                           # pick, launch and watch any of these sims in a terminal UI
 just fleet 11 --T 60               # every aircraft in picasim.py AIRCRAFT, with a wobble score each
 HEADLESS=1 tools/run_sitl.sh       # ArduPlane SITL; needs a built ArduPilot in external/ardupilot, see the script
 tools/fetch_ap_lua.sh              # re-vendor MAVLink Lua modules for the firmware tag (Plane-4.7.3)

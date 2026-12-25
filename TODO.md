@@ -9,3 +9,7 @@
 ## P2
 - Autodiscovery of ideal circuit for given wind dir/speed
 - Improved PicaSim shear layer and compression zone physics?
+- Autonomous ridge soaring and landing approach (altitude loss)
+
+## P3
+- Simulate high wind + heavy glider for transonic speed testing
