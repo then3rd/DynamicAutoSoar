@@ -42,6 +42,7 @@ Each step is gated on a log review of the previous one. Never skip a step. Raise
 | Reason | What it means / what to check |
 |---|---|
 | `terrain` | Predicted or actual clearance below `HMARG`. Check the site survey, `ZOFS` and `TILT`. |
+| `not ready: direction` | At engagement: slower than 2.1·VC and flying along the crest against the loop direction, which can end in the hill. Turn round or into the wind, or change the direction switch, then switch low and high again. |
 | `not ready: far` / `not ready: high` | At engagement: too far upwind for the present speed, or too high and fast for a sensible first loop. Come closer or lower, then switch low and high again. |
 | `not ready: lee` / `not ready: no windward profile` | Ridge soaring: too far behind the crest, or the site file does not cover the windward slope. |
 | `waiting for DS: …` | Ridge soaring until DS is possible: `low energy`, `direction` (this leg goes against the loop), `position` (too far along the crest), or a DS reason. |

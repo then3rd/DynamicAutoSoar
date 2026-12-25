@@ -320,6 +320,15 @@ def test_loop_ended_by_itself_goes_on_soaring_until_switched_again():
     assert r.transitions[4][1:] == ("RIDGE", "max loops") and r.transitions[5][0] > 102
 
 
+@pytest.mark.parametrize("hdg, dirn", [(0, 1), (180, -1)])
+def test_slow_entry_against_the_loop_is_refused_without_ridge_soaring(hdg, dirn):
+    for d, want in ((dirn, ["STANDBY"]), (-dirn, ["ENTRY", "LOOP"])):
+        r = run(Scenario(W=10, T=12, start="slope", start_hdg=hdg, v0=24, pos=(-20.0, 20.0), params={"RIDGE": 0, "DIRN": d}))
+        assert not r.crashed and states(r) == want
+        if want == ["STANDBY"]:
+            assert reasons(r) == ["not ready: direction"]
+
+
 def test_never_enters_slow_against_the_loop_direction():
     # flying the wrong way for DIRN 1 at this speed, a direct entry hits the hill
     r = run(Scenario(W=10, T=40, start="slope", v0=22.4))

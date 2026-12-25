@@ -113,7 +113,7 @@ def fly(pilot, leave, dirn):
         assert p.t - t0 < 60, f"cannot arm: {p.texts}"
         p.until(lambda t1=p.t: p.t > t1 + 2, 10, "telemetry")
     # climb out into the wind, come back to the crest, then hands off, power off and engage
-    p.auto = 300, 40, 28
+    p.auto = 270 + 30 * dirn, 40, 28  # to come back along the crest the way the loop turns: the other way is refused
     p.until(lambda: p.pos[2] > 35, 40, "climb")
 
     def near_crest():  # aim a little upwind of it (the EKF origin, 5 m upwind of the crest)

@@ -102,7 +102,7 @@ The switches:
 
 How engagement and release work:
 - **Engage:** fly FBWA, CRUISE or FBWB upwind above the crest, then use the main switch. After a release, and after boot, it must
-  go low once first. A refusal shows as "not ready: …".
+  go low once first. A refusal shows as "not ready: …", for example "direction": slower than 2.1·VC and flying along the crest against the loop direction.
 - **Ridge soaring to DS:** it waits for enough height, dives for speed on a leg in the loop direction, and enters by the
   crest point. This can be a minute after you switch high. In weak lift it never gets there and keeps soaring.
 - **No lift:** below the crest (LAND: below half of `DS_LAND_H`) it turns upwind and releases ("low").

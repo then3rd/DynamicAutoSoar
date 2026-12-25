@@ -174,16 +174,16 @@ function M:start_ds(s, h_r)
   self:goto_state(M.ENTRY, "engage")
 end
 
--- Is this the moment to engage? With RIDGE there is no hurry: turning round in the lee when slow can hit the hill, so
--- do not start against the way the loop turns unless fast. When already soaring, also wait for some energy, and for the
+-- Is this the moment to engage? Turning round in the lee when slow can hit the hill, so do not start against the way
+-- the loop turns unless fast. When already soaring, also wait for some energy, and for the
 -- crest point (where the loop is).
 function M:ds_moment(s)
   local P, site = self.P, self.site
   local ready, why = self:readiness(s)
-  if ready and P.RIDGE > 0 then
+  if ready then
     local _, h, c = site:to_ridge(s.p)
     local v_a = g3.dot(s.v, site.along)
-    if (s.dirn or P.DIRN) * v_a > 0 and s.tas < 2.1 * P.VC then
+    if (s.dirn or P.DIRN) * v_a > 0.3 * s.tas and s.tas < 2.1 * P.VC then -- nearly upwind is fine either way
       ready, why = false, "direction"
     elseif self.state == M.RIDGE then
       if h < 4 or s.tas < 1.4 * P.VC then
