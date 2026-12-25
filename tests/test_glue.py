@@ -51,3 +51,16 @@ def test_missing_site_blocks_arming(tmp_path):
     r = run_glue(Scenario(W=10, T=3), tmp_path, events=[(1.0, "sw", 2)], with_site=False)
     assert any("no ds_site.lua" in t for t in r.texts)
     assert r.enable_calls == []
+
+
+def test_mid_switch_slows_down_then_releases(tmp_path):
+    r = run_glue(Scenario(W=10, T=28), tmp_path, events=[(2.0, "sw", 2), (12.0, "sw", 1)])
+    assert not r.crashed
+    assert r.enable_calls == [5, 255]
+    assert r.texts.index("DS: EXIT (pilot)") < r.texts.index("DS: released (pilot)")
+
+
+def test_low_switch_releases_during_exit(tmp_path):
+    r = run_glue(Scenario(W=10, T=14), tmp_path, events=[(2.0, "sw", 2), (12.0, "sw", 1), (13.0, "sw", 0)])
+    assert "DS: EXIT (pilot)" in r.texts and "DS: released (switch)" in r.texts
+    assert r.enable_calls == [5, 255]

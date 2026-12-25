@@ -2,6 +2,7 @@
 -- feeds it a sensor snapshot each cycle and applies the returned rate commands.
 --
 -- States: STANDBY -> ENTRY -> LOOP -> EXIT -> STANDBY, with ABORT (pull up) from any active state.
+-- EXIT trades the excess speed for height and hands over in a steady glide. DS switch to MID asks for it.
 -- Pilot override (DS switch low, stick input, base mode change) releases immediately from any state.
 --
 -- Input snapshot `s` fields:
@@ -29,6 +30,7 @@ M.DEFAULTS = {
   UNL_T = 0.2, -- ease off this long (s) before the point where the last loop's gust load peaked; 0 = off
   WX_USE = 0, -- 0: fly on onboard sensors only; 1: require and use the ground-station wind
   MAXLOOPS = 0, ECAP = 0.25, EPATH = 0.6, CAPT_TMO = 15, EXIT_H = 12, EXIT_T = 8, ABORT_T = 2,
+  EXIT_V = 1.4, EXIT_HMAX = 60, EXIT_TMO = 20,
 }
 
 local G = gd.G
@@ -49,7 +51,7 @@ end
 function M:reset_loop_stats()
   self.loops, self.prev_th, self.e_hist, self.zadj = 0, nil, {}, 0
   self.vsum, self.vn, self.npk, self.v_loop = 0, 0, 0, nil
-  self.cap_t, self.last_wx_ok = nil, nil
+  self.cap_t, self.last_wx_ok, self.steady_t, self.finish, self.quick = nil, nil, nil, nil, false
   self.dn, self.dn_th, self.gust, self.nplan = 0, nil, nil, self.P.NPLAN
 end
 
@@ -107,6 +109,51 @@ function M:goto_state(st, reason)
   if st ~= self.state then
     self.state, self.t_state, self.reason = st, self.t, reason
   end
+end
+
+-- path guidance: desired acceleration and load limit to fly the loop
+function M:follow_loop(L, s, pr)
+  local P = self.P
+  -- capture length grows with speed to keep the path loop damped (ratio 0.7) against TAU
+  local k = { app = P.APP, L = math.max(P.CAPL, 2 * P.APP * P.TAU * s.tas), tau = P.TAU }
+  local nlim = P.NMAX
+  -- the shear crossing hits at the same place every loop, too fast to react to: make room for it
+  if self.gust and P.UNL_T > 0 then
+    local ahead = g3.wrap_pi(self.gust.th - pr.th) * L.R / math.max(pr.v_t, 1)
+    if ahead > -0.05 and ahead < P.UNL_T then nlim = g3.clamp(P.NMAX - self.gust.dn, 0.5, P.NMAX) end
+  end
+  return gd.path_accel(L, pr, s.v, k), nlim
+end
+
+-- EXIT guidance: into the wind, climbing in proportion to the excess airspeed, so that the climb fades out as
+-- the speed reaches EXIT_V * VC. It works on the air velocity: upwind the ground speed can be close to zero.
+-- Returns the desired acceleration, the load limit, and whether the aircraft is in steady flight.
+function M:slow_down(s, h_r, clr)
+  local P = self.P
+  local vmin = 1.15 * P.VMIN_X
+  local v_t = math.max(P.EXIT_V * P.VC, vmin)
+  -- below EXIT_H height comes first: climb on down to vmin. Above it, dive a little if too slow.
+  local climb = 0.7 * (1 - ((h_r < P.EXIT_H and vmin or v_t) / math.max(s.tas, 1)) ^ 2)
+  -- level off smoothly at EXIT_HMAX and, in the dive, at EXIT_H
+  local d = 1.5 * math.max(s.tas, 1)
+  climb = g3.clamp(climb, -g3.clamp((h_r - P.EXIT_H) / d, 0, math.rad(10)),
+    g3.clamp((P.EXIT_HMAX - h_r) / d, 0, math.rad(35)))
+
+  local va_hat = s.va_hat or g3.q_rotate(s.q, { x = 1, y = 0, z = 0 })
+  local hdg = g3.unit({ x = va_hat.x, y = va_hat.y, z = 0 })
+  local to = g3.scale(self.L.xw, -1)
+  -- heading downwind: keep turning the way the loop does
+  if g3.dot(hdg, to) < -0.7 then
+    local n = self.L.n
+    to = g3.unit({ x = -n.z * hdg.y, y = n.z * hdg.x, z = 0 })
+  end
+  local dir = g3.add(g3.scale(to, math.cos(climb)), g3.scale(UP, math.sin(climb)))
+  local a_des = g3.scale(g3.sub(dir, va_hat), s.tas / (P.TAU * 2))
+
+  local wing = g3.q_rotate(s.q, { x = 0, y = 1, z = 0 })
+  local steady = s.tas > vmin and s.tas < v_t + 2 and math.abs(s.v.z) < 0.2 * s.tas
+    and math.abs(wing.z) < 0.17 and clr > 2 * P.HMARG and h_r > P.ZOFS
+  return a_des, math.min(P.NEXIT, 2 * (s.tas / P.VMIN_X) ^ 2), steady
 end
 
 -- commands for a desired acceleration with load limit nlim
@@ -181,6 +228,7 @@ function M:update(s)
     elseif s.overrun then why = "overrun"
     elseif not wx_ok and (s.t - (self.last_wx_ok or s.t)) > P.WX_GRACE then why = wx_why
     elseif (s.tas * s.tas / (2 * G)) * 0.7 + h_r < P.EMARG then why = "energy reserve"
+    elseif s.sw == 1 then why = "pilot"
     end
     if why then self:goto_state(M.EXIT, why) end
   end
@@ -192,9 +240,6 @@ function M:update(s)
   log.th, log.er, log.en, log.R = pr.th, pr.e_r, pr.e_n, L.R
 
   if self.state == M.ENTRY or self.state == M.LOOP then
-    -- capture length grows with speed to keep the path loop damped (ratio 0.7) against TAU
-    local k = { app = P.APP, L = math.max(P.CAPL, 2 * P.APP * P.TAU * s.tas), tau = P.TAU }
-    a_des, nlim = gd.path_accel(L, pr, s.v, k), P.NMAX
     if self.state == M.ENTRY then
       if math.abs(pr.e_r) < P.ECAP * L.R and math.abs(pr.e_n) < P.ECAP * L.R then
         self.cap_t = self.cap_t or s.t
@@ -208,18 +253,15 @@ function M:update(s)
       if s.t - self.t_state > P.CAPT_TMO then self:goto_state(M.EXIT, "capture timeout") end
     else
       self:loop_bookkeeping(s, pr, h_r, wx_ok, W)
-      -- the shear crossing hits at the same place every loop, too fast to react to: make room for it
-      if self.gust and P.UNL_T > 0 then
-        local ahead = g3.wrap_pi(self.gust.th - pr.th) * L.R / math.max(pr.v_t, 1)
-        if ahead > -0.05 and ahead < P.UNL_T then nlim = g3.clamp(P.NMAX - self.gust.dn, 0.5, P.NMAX) end
-      end
       if math.abs(pr.e_r) > P.EPATH * L.R or math.abs(pr.e_n) > P.EPATH * L.R then
         self:goto_state(M.EXIT, "path error")
       end
     end
+    a_des, nlim = self:follow_loop(L, s, pr)
   end
 
   if self.state == M.ABORT then
+    self.finish = false -- the loop led here: do not go back to it
     a_des, nlim = g3.scale(UP, 0.8 * P.NMAX * G), P.NMAX
     if (s.t - self.t_state > P.ABORT_T) or (s.v.z < -3 and clr > P.HMARG and clr_pred > P.HMARG) then
       self:goto_state(M.EXIT, self.reason)
@@ -227,15 +269,30 @@ function M:update(s)
   end
 
   if self.state == M.EXIT then
-    -- climb upwind (into the wind, out of the lee) at 35 deg, then level off above the crest so the
-    -- pilot / base mode gets the aircraft in level flight with flying speed, not nose-high and slowing
-    local h_above = h_r > P.EXIT_H
-    local climb = h_above and 0 or math.rad(35)
-    local dir = g3.unit(g3.add(g3.scale(L.xw, -math.cos(climb)), g3.scale(UP, math.sin(climb))))
-    a_des, nlim = gd.dir_accel(dir, s.v, P.TAU * 2), P.NEXIT
-    local gamma = math.asin(g3.clamp(-s.v.z / math.max(g3.norm(s.v), 1), -1, 1))
-    local done_h = h_above and math.abs(gamma) < math.rad(12)
-    if done_h or s.t - self.t_state > P.EXIT_T then
+    -- not healthy: no time to slow down
+    if not (s.ekf_ok and s.gps_ok and s.rc_ok and s.fence_ok) or s.overrun then self.quick = true end
+    local done, tmo
+    if self.quick then
+      -- climb upwind (into the wind, out of the lee) at 35 deg, then level off above the crest so the
+      -- pilot / base mode gets the aircraft in level flight with flying speed, not nose-high and slowing
+      local h_above = h_r > P.EXIT_H
+      local climb = h_above and 0 or math.rad(35)
+      local dir = g3.unit(g3.add(g3.scale(L.xw, -math.cos(climb)), g3.scale(UP, math.sin(climb))))
+      a_des, nlim = gd.dir_accel(dir, s.v, P.TAU * 2), P.NEXIT
+      local gamma = math.asin(g3.clamp(-s.v.z / math.max(g3.norm(s.v), 1), -1, 1))
+      done, tmo = h_above and math.abs(gamma) < math.rad(12), P.EXIT_T
+    else
+      local steady
+      a_des, nlim, steady = self:slow_down(s, h_r, math.min(clr, clr_pred))
+      -- asked on the downwind half of the loop: fly the rest of it, it leads out of the lee and gains energy
+      local down = g3.dot(pr.that, L.xw)
+      if self.finish == nil then self.finish = down > 0.3 end
+      self.finish = self.finish and down > 0 and math.max(math.abs(pr.e_r), math.abs(pr.e_n)) < P.EPATH * L.R
+      if self.finish then a_des, nlim = self:follow_loop(L, s, pr) end
+      self.steady_t = steady and (self.steady_t or s.t) or nil
+      done, tmo = steady and s.t - self.steady_t > 1.0, P.EXIT_TMO
+    end
+    if done or s.t - self.t_state > tmo then
       self:goto_state(M.STANDBY, self.reason)
       self.latched = true
       out.state, out.reason = self.state, self.reason

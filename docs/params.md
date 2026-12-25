@@ -7,7 +7,7 @@ The parameter index order is fixed by `PARAM_ORDER` in `ds_soar.lua`. Only appen
 |---|---|---|
 | ENABLE | 1 | 0 = script idle |
 | MODE | 2 | 0 off · 1 shadow (compute and log, never take control) · 2 active |
-| SW_FN | 300 | RC aux function of the 3-position DS switch (low releases, high engages) |
+| SW_FN | 300 | RC aux function of the 3-position DS switch (high engages, mid asks for a slow-down EXIT, low releases at once) |
 | GPS_MIN | 6 | minimum GPS fix to engage or stay engaged (6 RTK fixed, 5 float, 3 3D) |
 | STICK | 0.5 | roll/pitch stick deflection that releases control immediately |
 | WX_USE | 0 | 0 = fly on onboard sensors only: loop along the crest normal, sized from the aircraft's own energy and airspeed (first loop at least for 2.7·VC), all wind checks off · 1 = require and use the ground-station wind (later stage) |
@@ -18,7 +18,7 @@ The parameter index order is fixed by `PARAM_ORDER` in `ds_soar.lua`. Only appen
 | NPLAN | 4 | load factor the loop radius is sized for, at the expected airspeed. After a loop that peaked above NMAX + 1 the plan eases towards 3 (wider loop, less g, fewer loops per minute), then back once peaks are under NMAX |
 | UNL_T | 0.2 | ease off this long (s) before the point where the previous loop's gust load peaked, to make room for it; 0 = off |
 | DERATE | 0.8 | usable fraction of the wind (finite layer thickness) for the expected-speed estimate |
-| NEXIT | 4 | load-factor limit during exit |
+| NEXIT | 4 | load-factor limit during exit (lower when slow; finishing a loop first still uses NMAX) |
 | RMIN, RMAX | 20, 90 | loop radius bounds, m |
 | RSTEP, AZSTEP | 0.1, 5 | maximum change per loop: radius fraction (growth may be 3× this), azimuth deg |
 | TILT | 30 | loop plane tilt from horizontal, deg (raised on the upwind side) |
@@ -42,7 +42,10 @@ The parameter index order is fixed by `PARAM_ORDER` in `ds_soar.lua`. Only appen
 | MAXLOOPS | 0 | exit after this many loops (0 = unlimited) |
 | ECAP, EPATH | 0.25, 0.6 | capture tolerance; path-error exit (fractions of R) |
 | CAPT_TMO | 15 | ENTRY timeout, s |
-| EXIT_H, EXIT_T, ABORT_T | 12, 8, 2 | exit: level-off height above crest m, maximum exit time s, maximum abort pull s |
+| EXIT_V | 1.4 | exit: airspeed to slow down to before handing over, × VC (at least 1.15·VMIN_X) |
+| EXIT_HMAX | 60 | exit: excess speed is traded for height up to this height above the crest, m. Keep it below the altitude fence. If still fast there, it flies level until slow or EXIT_TMO |
+| EXIT_TMO | 20 | exit: hand over after this long at the latest, s |
+| EXIT_H, EXIT_T, ABORT_T | 12, 8, 2 | exit: height above crest m that comes before slowing down. Health exits (`ekf`, `gps`, `rc`, `fence`, `overrun`) do not slow down: they level off at EXIT_H and release, after EXIT_T s at the latest. Maximum abort pull s |
 
 Log messages:
 

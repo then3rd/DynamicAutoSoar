@@ -2,7 +2,7 @@
 
 Runs tools/run_sitl.sh headless (real ArduPlane, ds_soar.lua and rate loops on the 6DOF ridge physics) and flies
 it over MAVLink as a pilot would: FBWA climb-out under power, engage from above and upwind of the crest, at least
-5 loops, then a mode change must release. Loops are counted from the script's own DSL log records."""
+5 loops, then leave: a mode change must release at once, the DS switch to MID must slow down first. Loops are counted from the script's own DSL log records."""
 
 import math
 import os
@@ -22,6 +22,7 @@ FBWA, LOITER = 5, 12
 IGNORE = 65535  # RC_CHANNELS_OVERRIDE: leave this channel alone
 WALL_LIMIT = 400  # s, whole flight
 LOOPS = 5
+VC = 16  # DS_VC default
 
 pytestmark = pytest.mark.sitl
 
@@ -85,7 +86,7 @@ class Pilot:
         return self.ack.result == 0
 
 
-def fly(pilot):
+def fly(pilot, leave):
     p = pilot
     assert p.m.wait_heartbeat(timeout=60), "no heartbeat"
     p.m.mav.request_data_stream_send(1, 1, mavutil.mavlink.MAV_DATA_STREAM_ALL, 10, 1)
@@ -112,19 +113,37 @@ def fly(pilot):
     n, turns = len(p.texts), p.turns
     p.until(lambda: abs(p.turns - turns) > LOOPS + 1.5 or any("DS:" in s for s in p.texts[n:]), 120, "loops")
     assert not any("DS:" in s for s in p.texts[n:]), f"left LOOP after {p.turns - turns:.1f} turns: {p.texts[n:]}"
-    p.m.mav.set_mode_send(1, mavutil.mavlink.MAV_MODE_FLAG_CUSTOM_MODE_ENABLED, LOITER)
-    p.said("DS: released (mode)", 5, since=n)
+    if leave == "mode":
+        p.m.mav.set_mode_send(1, mavutil.mavlink.MAV_MODE_FLAG_CUSTOM_MODE_ENABLED, LOITER)
+        p.said("DS: released (mode)", 5, since=n)
+        return
+    p.sw, tas0 = 1500, p.tas
+    p.said("DS: EXIT (pilot)", 2, since=n)
+    t0 = p.t
+    p.said("DS: released (pilot)", 21, since=n)
+    t1 = p.t
+    p.until(lambda: p.t > t1 + 5, 10, "telemetry")  # sticks centred: FBWA glides on
+    last = [x for x in p.track if t1 - 1 < x[0] <= t1]  # t, N, E, h, tas, roll, pitch
+    (ta, *_, ha, _, _, _), (tb, _, east, hb, tas, roll, _) = last[0], last[-1]
+    path = math.degrees(math.atan2((hb - ha) / (tb - ta), tas))
+    print(f"exit: {t1 - t0:.1f} s, {tas0:.1f} -> {tas:.1f} m/s, h {hb:.0f} m, E {east:.0f} m, "
+          f"path {path:.1f}, roll {roll:.1f} deg")
+    assert 1.2 * VC < tas < 1.65 * VC and abs(path) < 10 and abs(roll) < 10
+    assert hb > 25 and east < 30  # height in hand, not down in the lee (wind from the west)
+    after = [x for x in p.track if x[0] > t1]
+    assert all(VC < x[4] < 2 * VC and abs(x[5]) < 20 and x[3] > 20 for x in after)
 
 
 @pytest.mark.skipif(not (AP / "build" / "sitl" / "bin" / "arduplane").exists(), reason="ArduPlane SITL not built")
-def test_sitl_loops(tmp_path):
+@pytest.mark.parametrize("leave", ["mode", "mid"])
+def test_sitl_loops(tmp_path, leave):
     env = dict(os.environ, AP=str(AP), HEADLESS="1", SPEEDUP="20", WORK=str(tmp_path))
     pilot = Pilot()
     with open(tmp_path / "run_sitl.log", "w") as log:
         sitl = subprocess.Popen([ROOT / "tools" / "run_sitl.sh"], env=env, stdout=log, stderr=log,
                                 start_new_session=True)
         try:
-            fly(pilot)
+            fly(pilot, leave)
         finally:
             sitl.terminate()
             try:

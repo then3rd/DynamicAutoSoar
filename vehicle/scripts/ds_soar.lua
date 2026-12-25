@@ -10,7 +10,8 @@
  Required firmware params: see vehicle/params/ds_common.parm.
 
  Engagement: fly FBWA/FBWB/CRUISE, put the DS switch (RCx_OPTION = DS_SW_FN, default 300) HIGH.
- Release: switch LOW or MID, any mode change, stick deflection > DS_STICK, or any abort/exit.
+ Exit: switch MID slows down, levels off upwind above the crest and then releases (a few seconds).
+ Release at once, in any state: switch LOW, any mode change, stick deflection > DS_STICK.
  DS_MODE: 0 off, 1 shadow (compute + log, never take control), 2 active.
 --]]
 
@@ -34,7 +35,7 @@ local PARAM_ORDER = {
   "VMIN_X", "VNE", "VMAX", "HMARG", "TPRED", "EMARG", "EDROP", "NEGLOOPS",
   "APP", "CAPL", "TAU", "ROLL_TC", "KN", "LIFTMIN",
   "MAXLOOPS", "ECAP", "EPATH", "CAPT_TMO", "EXIT_H", "EXIT_T", "ABORT_T",
-  "WX_USE", "UNL_T",
+  "WX_USE", "UNL_T", "EXIT_V", "EXIT_HMAX", "EXIT_TMO",
 }
 local GLUE_DEFAULTS = { ENABLE = 1, SW_FN = 300, GPS_MIN = 6, STICK = 0.5, WOVR_SPD = 0, WOVR_DIR = 0, RATE_HZ = 50 }
 

@@ -3,6 +3,8 @@
 These are the P2 acceptance tests: sustained energy-neutral loops in adequate wind, and safe, correct
 exits for every abort path."""
 
+import math
+
 import pytest
 
 from dsoar.planner.sizing import operating_point
@@ -109,3 +111,85 @@ def test_other_airframes(plane):
 def test_gusty_wind_no_crash():
     r = run(Scenario(W=10, T=40, gust_sigma=0.15, dir_sigma=10, seed=3))
     assert not r.crashed and r.n_loops >= 4
+
+
+def handover(r):
+    """Rows from the start of EXIT and from the handover to the base mode on."""
+    i = next(k for k, x in enumerate(r.rows) if x["state"] == 3)
+    j = next(k for k in range(i, len(r.rows)) if r.rows[k]["state"] == 0)
+    return r.rows[i:j], r.rows[j:]
+
+
+def attitude(x):
+    """True flight path and roll angles, deg."""
+    roll = math.atan2(2 * (x["q1"] * x["q2"] + x["q3"] * x["q4"]), 1 - 2 * (x["q2"] ** 2 + x["q3"] ** 2))
+    return math.degrees(math.asin(-x["vd"] / x["tas"])), math.degrees(roll)
+
+
+def turn_rate(a, b):
+    """Mean body rate between two rows, deg/s."""
+    dot = abs(sum(a[k] * b[k] for k in ("q1", "q2", "q3", "q4")))
+    return math.degrees(2 * math.acos(min(dot, 1))) / (b["t"] - a["t"])
+
+
+MID, LOOPS2 = {"events": [(13.0, "sw", 1)]}, {"params": {"MAXLOOPS": 2}}
+
+
+@pytest.mark.parametrize("W, dirn, noise, how, plane", [
+    (8, 1, 0, LOOPS2, None),
+    (10, -1, 1, LOOPS2, None),
+    (14, 1, 1, LOOPS2, None),  # most excess speed: reaches EXIT_HMAX still fast
+    (8, -1, 1, MID, None),
+    (10, 1, 0, MID, None),
+    (10, -1, 0, {"events": [(16.0, "sw", 1)]}, None),  # on the downwind half: finishes the loop first
+    (14, -1, 1, MID, None),
+    (12, 1, 1, {**MID, "gust_sigma": 0.15, "dir_sigma": 10}, None),
+    (10, 1, 1, LOOPS2, "Ahi"),
+    (12, -1, 1, MID, "Ahi"),
+])
+def test_exit_hands_over_in_steady_flight(W, dirn, noise, how, plane):
+    vc, ld, _ = AIRCRAFT[plane] if plane else (16, 20, 1)
+    params = {"VMIN_X": 0.875 * vc, "DIRN": dirn, **how.get("params", {})}
+    r = run(Scenario(W=W, T=42 if W == 14 else 34, noise=noise, seed=1, glider=GliderParams(vc=vc, ld=ld), **{**how, "params": params}))
+    assert not r.crashed and states(r) == ["ENTRY", "LOOP", "EXIT", "STANDBY"]
+    assert reasons(r)[-1] == ("pilot" if "events" in how else "max loops")
+    ex, after = handover(r)
+    h = after[0]
+    path, roll = attitude(h)
+    print(f"T={h['t'] - ex[0]['t']:.1f} s tas={h['tas']:.1f} ({h['tas'] / vc:.2f} VC) h={h['h']:.0f} s={h['s']:.0f} "
+          f"path={path:.1f} roll={roll:.1f} min_clear={min(x['clear'] for x in ex):.0f}")
+    assert 1.2 < h["tas"] / vc < 1.6
+    assert abs(path) < 10 and abs(roll) < 10 and turn_rate(ex[-1], h) < 20
+    assert h["h"] > 20 and h["s"] < 30
+    assert h["t"] - ex[0]["t"] < 20.1
+    assert min(x["clear"] for x in ex) > 15 and min(x["tas"] for x in ex) > vc
+    assert max(x["h"] for x in ex) < 60 + 10
+    after = [x for x in after if x["t"] < h["t"] + 5]
+    assert after[-1]["t"] - h["t"] > 1.5
+    assert all(0.9 * vc < x["tas"] < 2 * vc and x["clear"] > 15 and abs(attitude(x)[1]) < 15 for x in after)
+
+
+def test_exit_time_limit():
+    r = run(Scenario(W=10, T=22, params={"EXIT_HMAX": 15, "EXIT_TMO": 6}, events=[(12.0, "sw", 1)]))
+    ex, after = handover(r)
+    path, roll = attitude(after[0])
+    assert after[0]["t"] - ex[0]["t"] == pytest.approx(6, abs=0.1) and not r.crashed
+    assert after[0]["tas"] > 1.6 * 16 and abs(path) < 12 and abs(roll) < 10  # still fast, but level
+
+
+@pytest.mark.parametrize("event, why", [(("sw", 0), "switch"), (("stick", True), "stick"), (("mode_ok", False), "mode")])
+def test_override_during_exit_is_immediate(event, why):
+    r = run(Scenario(W=10, T=15, events=[(12.0, "sw", 1), (13.0, *event)]))
+    assert r.transitions[-2][1:] == ("EXIT", "pilot")
+    t, name, reason = r.transitions[-1]
+    assert (name, reason) == ("STANDBY", why) and t == pytest.approx(13.0, abs=0.03)
+
+
+def test_health_exit_stays_short():
+    ts = []
+    for events in ([(12.0, "overrun", True), (12.02, "overrun", False)],  # one late cycle is enough
+                   [(12.0, "sw", 1), (12.5, "gps_ok", False)]):  # fails while slowing down
+        r = run(Scenario(W=10, T=18, events=events))
+        assert not r.crashed and states(r)[-2:] == ["EXIT", "STANDBY"]
+        ts.append(r.transitions[-1][0])
+    assert max(ts) < 12 + 4

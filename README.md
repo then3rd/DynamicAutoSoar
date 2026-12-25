@@ -67,7 +67,10 @@ Sample result: 10 m/s wind, a glider with Vc 16 m/s and L/D 20, 6 g limit.
 
 How engagement and release work:
 - **Engage:** fly FBWA, CRUISE or FBWB upwind above the crest, then switch high.
-- **Release:** happens instantly on switch low, any mode change, stick deflection, or any exit/abort.
+- **Exit:** switch mid. The aircraft leaves the loop upwind, trades its excess speed for height and releases in a steady glide
+  at about 1.4·VC, after 20 s at the latest. `DS_MAXLOOPS` and low-energy exits do the same. Health exits (EKF, GPS, RC, fence, overrun)
+  only climb out and level off, so they release still fast.
+- **Release:** happens instantly on switch low, any mode change or stick deflection, also during an exit.
   The firmware also drops scripted control if the script stops sending commands for 1 s.
 
 ## Status
