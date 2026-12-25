@@ -39,6 +39,7 @@ Each step is gated on a log review of the previous one. Never skip a step. Raise
 | Reason | What it means / what to check |
 |---|---|
 | `terrain` | Predicted or actual clearance below `HMARG`. Check the site survey, `ZOFS` and `TILT`. |
+| `not ready: far` / `not ready: high` | At engagement: too far upwind for the present speed, or too high and fast for a sensible first loop. Come closer or lower, then switch low and high again. |
 | `slow` / `vne` | Airspeed outside `VMIN_X` / `VNE`. Too little wind, or a gust. |
 | `energy falling` / `energy reserve` | The shear is too weak for this loop. Check `ZOFS` (loop not centred on the layer) and the wind. |
 | `pilot` | DS switch moved to mid: slow down, then release. |

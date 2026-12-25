@@ -1,10 +1,10 @@
 # TODO
 
 ## P1
-- Get SITL running
-- Add sensor noise / imperfect data
-- Slow down and exit to steady state
-- Clockwise/Counter direction control
+- [x] Get SITL running (`uv run pytest -m sitl`, `just sitl`)
+- [x] Add sensor noise / imperfect data (`dsoar-sim --noise 1`)
+- [x] Slow down and exit to steady state (DS switch to mid, `DS_EXIT_V`)
+- [x] Clockwise/Counter direction control (`DS_DIRN`, optional switch `DS_DIR_FN`)
 
 ## P2
 - Use zoro rc controller in simulator, human launch.

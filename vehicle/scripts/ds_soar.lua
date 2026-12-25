@@ -14,7 +14,7 @@
  Release at once, in any state: switch LOW, any mode change, stick deflection > DS_STICK.
  Loop direction: DS_DIRN, or a 3-position switch (RCx_OPTION = DS_DIR_FN, e.g. 301): HIGH clockwise,
  LOW counter-clockwise, MID automatic. Only read at engagement.
- DS_MODE: 0 off, 1 shadow (compute + log, never take control), 2 active.
+ DS_MODE: 0 off, 1 shadow (default: compute + log, never take control), 2 active.
 --]]
 
 local fsm_mod = require("ds/fsm")
@@ -40,7 +40,7 @@ local PARAM_ORDER = {
   "WX_USE", "UNL_T", "EXIT_V", "EXIT_HMAX", "EXIT_TMO", "DIR_FN",
 }
 local GLUE_DEFAULTS = {
-  ENABLE = 1, SW_FN = 300, GPS_MIN = 6, STICK = 0.5, WOVR_SPD = 0, WOVR_DIR = 0, RATE_HZ = 50, DIR_FN = 0,
+  ENABLE = 1, MODE = 1, SW_FN = 300, GPS_MIN = 6, STICK = 0.5, WOVR_SPD = 0, WOVR_DIR = 0, RATE_HZ = 50, DIR_FN = 0,
 }
 
 local function bind_param(name)

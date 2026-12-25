@@ -22,7 +22,7 @@ G = 9.80665
 
 @dataclass
 class GliderParams:
-    mass: float = 2.0
+    mass: float | None = None  # default: 2 kg at Vc 16, scaled so that every Vc has the same stall margin
     area: float = 0.36
     vc: float = 16.0
     ld: float = 20.0
@@ -35,6 +35,10 @@ class GliderParams:
     v_ref: float = 20.0
     k_beta: float = 3.0  # weathervane yaw rate per rad sideslip
     rho: float = 1.225
+
+    def __post_init__(self):
+        if self.mass is None:
+            self.mass = 2.0 * (self.vc / 16.0) ** 2
 
     def polar(self) -> Polar:
         return Polar.from_vc_ld(self.mass, self.area, self.vc, self.ld, self.rho)

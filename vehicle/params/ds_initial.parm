@@ -1,5 +1,6 @@
 # Conservative DS_* values for first autonomous flights (field step F2/F3). Raise NMAX stepwise
 # (6 -> 8 -> 10 -> 12) only after log review. Defaults otherwise come from ds/fsm.lua.
+# Load AFTER ds_soar.lua has run once (it creates the DS_* parameters), then check that DS_MODE reads 1.
 # (Comments on their own lines: MAVProxy's param loader rejects trailing comments.)
 DS_ENABLE    1
 # start in SHADOW (compute + log, never take control); set 2 for active

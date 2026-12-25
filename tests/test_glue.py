@@ -47,6 +47,12 @@ def test_shadow_mode_never_takes_control(tmp_path):
     assert r.enable_calls == []
 
 
+def test_default_is_shadow_mode(tmp_path):
+    r = run_glue(Scenario(W=10, T=5), tmp_path, events=[(2.0, "sw", 2)], mode=None)
+    assert "DS: ENTRY (engage)" in r.texts
+    assert r.enable_calls == []
+
+
 def test_missing_site_blocks_arming(tmp_path):
     r = run_glue(Scenario(W=10, T=3), tmp_path, events=[(1.0, "sw", 2)], with_site=False)
     assert any("no ds_site.lua" in t for t in r.texts)

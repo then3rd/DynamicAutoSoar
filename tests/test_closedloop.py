@@ -239,3 +239,35 @@ def test_direction_change_waits_for_next_engagement(change):
 def test_direction_change_in_loop_is_ignored():
     ref, r = (run(Scenario(W=10, T=45, events=e)) for e in ([], [(15.0, "P:DIRN", -1)]))
     assert r.rms_path == ref.rms_path < 0.02 and r.n_loops == ref.n_loops
+
+
+@pytest.mark.parametrize("fault", [("gps_ok", False), ("ekf_ok", False), ("overrun", True)])
+@pytest.mark.parametrize("W, t0", [(14, 16.2), (14, 18.3), (10, 14.8), (10, 16.2)])  # these used to hit the hill
+def test_health_exit_is_level_and_clear_of_the_hill(fault, W, t0):
+    r = run(Scenario(W=W, T=t0 + 16, noise=1, seed=3, events=[(t0, *fault)]))
+    ex, after = handover(r)
+    path, roll = attitude(after[0])
+    assert not r.crashed and after[0]["t"] - ex[0]["t"] < 8.1
+    assert abs(path) < 12 and abs(roll) < 15 and after[0]["ve"] < 0  # level, upwind (wind from the west)
+
+
+@pytest.mark.parametrize("where, why", [
+    ({"v0": 24, "pos": (-150, 40)}, "far"),
+    ({"v0": 24, "pos": (-60, 20), "start_hdg": 90}, "far"),  # has to turn round first
+    ({"v0": 30, "pos": (-150, 40)}, None),
+    ({"v0": 47, "pos": (-25, 125)}, "high"),
+    ({"v0": 30, "pos": (-25, 60)}, None),
+])
+def test_engages_only_from_within_reach(where, why):
+    r = run(Scenario(W=10, T=20 if why is None else 1, start="slope", params={"DIRN": 0}, **where))
+    if why:
+        assert states(r) == ["STANDBY"] and reasons(r) == ["not ready: " + why]
+    else:
+        assert not r.crashed and states(r) == ["ENTRY", "LOOP"]
+
+
+def test_small_airframe_in_gusts():
+    vc, ld, _ = AIRCRAFT["Ahi"]
+    r = run(Scenario(W=10, T=30, gust_sigma=0.15, dir_sigma=10, seed=7, params={"VMIN_X": 0.875 * vc},
+                     glider=GliderParams(vc=vc, ld=ld)))
+    assert not r.crashed and r.n_loops >= 4

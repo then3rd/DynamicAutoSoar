@@ -45,7 +45,7 @@ class GlueRun:
 
 
 def run_glue(sc: Scenario, site_dir: Path, events=(), wx_period: float | None = None, with_site: bool = True,
-             wx_flags: float = 1.0) -> GlueRun:
+             wx_flags: float = 1.0, mode: float | None = 2) -> GlueRun:
     wf = RidgeWind(W=sc.W, dir_from=sc.dir_from, lee_az=sc.lee_az, delta0=sc.delta0, seed=sc.seed)
     origin = {"lat": 35.0, "lon": -118.0, "alt": 1000.0}
     if with_site:
@@ -56,6 +56,7 @@ def run_glue(sc: Scenario, site_dir: Path, events=(), wx_period: float | None = 
     SIM = lua.lua.execute(MOCK.read_text())
     for k, v in origin.items():
         SIM.origin[k] = v
+    SIM.params.DS_MODE = mode  # None: the script's own default
     chunk = lua.lua.execute(SCRIPT.read_text())
     fn = chunk[0]
 

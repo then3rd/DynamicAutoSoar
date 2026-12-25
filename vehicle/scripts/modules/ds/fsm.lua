@@ -94,7 +94,8 @@ function M:replan(s, h_r, W, prev)
 end
 
 function M:readiness(s)
-  local ok, why = self:wind_status(s.wx)
+  local P = self.P
+  local ok, why, W = self:wind_status(s.wx)
   if not ok then return false, why end
   if not s.ekf_ok then return false, "ekf" end
   if not s.gps_ok then return false, "gps" end
@@ -102,8 +103,17 @@ function M:readiness(s)
   if not s.mode_ok then return false, "mode" end
   if not s.fence_ok then return false, "fence" end
   if s.tas < 1.3 * self.P.VC then return false, "slow" end
-  local clr, _, h = self.site:clearance(s.p)
+  local clr, s_r, h = self.site:clearance(s.p)
   if clr < 2 * self.P.HMARG or h < self.P.ZOFS then return false, "low" end
+  -- too far upwind to arrive with flying speed: the reach grows with energy, and turning round costs some of
+  -- it (fitted to simulated entries at 8-14 m/s wind)
+  local lee, v = self.site.lee, g3.unit({ x = s.v.x, y = s.v.y, z = 0 })
+  local away = math.max(-(v.x * lee.x + v.y * lee.y), 0)
+  if -s_r > 2.4 * P.VC ^ 2 / G * ((s.tas / P.VC) ^ 2 - 0.7 - away) + h then return false, "far" end
+  -- too high and fast: the first loop would be far wider than the wind can sustain
+  local function radius(tas) return gd.plan_radius(tas, P.VC, P.NPLAN, P.RMIN, math.huge) end
+  local v_ds = math.max(2.7 * P.VC, W and plan.v_expected(W, P.VC, P.LDMAX, P.NPLAN, P.DERATE) or 0)
+  if radius(math.sqrt(s.tas ^ 2 + 2 * G * (h - P.ZOFS))) > 1.85 * radius(v_ds) then return false, "high" end
   return true, nil
 end
 
@@ -129,17 +139,18 @@ end
 
 -- EXIT guidance: into the wind, climbing in proportion to the excess airspeed, so that the climb fades out as
 -- the speed reaches EXIT_V * VC. It works on the air velocity: upwind the ground speed can be close to zero.
--- Returns the desired acceleration, the load limit, and whether the aircraft is in steady flight.
-function M:slow_down(s, h_r, clr)
+-- Returns the desired acceleration, the load limit, and whether the aircraft is level and
+-- whether it is at that speed.
+function M:slow_down(s, h_r, clr, hmax)
   local P = self.P
   local vmin = 1.15 * P.VMIN_X
   local v_t = math.max(P.EXIT_V * P.VC, vmin)
   -- below EXIT_H height comes first: climb on down to vmin. Above it, dive a little if too slow.
   local climb = 0.7 * (1 - ((h_r < P.EXIT_H and vmin or v_t) / math.max(s.tas, 1)) ^ 2)
-  -- level off smoothly at EXIT_HMAX and, in the dive, at EXIT_H
+  -- level off smoothly at hmax and, in the dive, at EXIT_H
   local d = 1.5 * math.max(s.tas, 1)
   climb = g3.clamp(climb, -g3.clamp((h_r - P.EXIT_H) / d, 0, math.rad(10)),
-    g3.clamp((P.EXIT_HMAX - h_r) / d, 0, math.rad(35)))
+    g3.clamp((hmax - h_r) / d, 0, math.rad(35)))
 
   local va_hat = s.va_hat or g3.q_rotate(s.q, { x = 1, y = 0, z = 0 })
   local hdg = g3.unit({ x = va_hat.x, y = va_hat.y, z = 0 })
@@ -153,9 +164,8 @@ function M:slow_down(s, h_r, clr)
   local a_des = g3.scale(g3.sub(dir, va_hat), s.tas / (P.TAU * 2))
 
   local wing = g3.q_rotate(s.q, { x = 0, y = 1, z = 0 })
-  local steady = s.tas > vmin and s.tas < v_t + 2 and math.abs(s.v.z) < 0.2 * s.tas
-    and math.abs(wing.z) < 0.17 and clr > 2 * P.HMARG and h_r > P.ZOFS
-  return a_des, math.min(P.NEXIT, 2 * (s.tas / P.VMIN_X) ^ 2), steady
+  local level = math.abs(s.v.z) < 0.2 * s.tas and math.abs(wing.z) < 0.17 and clr > 2 * P.HMARG and h_r > P.ZOFS
+  return a_des, math.min(P.NEXIT, 2 * (s.tas / P.VMIN_X) ^ 2), level, s.tas > vmin and s.tas < v_t + 2
 end
 
 -- commands for a desired acceleration with load limit nlim
@@ -279,27 +289,20 @@ function M:update(s)
   if self.state == M.EXIT then
     -- not healthy: no time to slow down
     if not (s.ekf_ok and s.gps_ok and s.rc_ok and s.fence_ok) or s.overrun then self.quick = true end
-    local done, tmo
-    if self.quick then
-      -- climb upwind (into the wind, out of the lee) at 35 deg, then level off above the crest so the
-      -- pilot / base mode gets the aircraft in level flight with flying speed, not nose-high and slowing
-      local h_above = h_r > P.EXIT_H
-      local climb = h_above and 0 or math.rad(35)
-      local dir = g3.unit(g3.add(g3.scale(L.xw, -math.cos(climb)), g3.scale(UP, math.sin(climb))))
-      a_des, nlim = gd.dir_accel(dir, s.v, P.TAU * 2), P.NEXIT
-      local gamma = math.asin(g3.clamp(-s.v.z / math.max(g3.norm(s.v), 1), -1, 1))
-      done, tmo = h_above and math.abs(gamma) < math.rad(12), P.EXIT_T
-    else
-      local steady
-      a_des, nlim, steady = self:slow_down(s, h_r, math.min(clr, clr_pred))
-      -- asked on the downwind half of the loop: fly the rest of it, it leads out of the lee and gains energy
-      local down = g3.dot(pr.that, L.xw)
-      if self.finish == nil then self.finish = down > 0.3 end
-      self.finish = self.finish and down > 0 and math.max(math.abs(pr.e_r), math.abs(pr.e_n)) < P.EPATH * L.R
-      if self.finish then a_des, nlim = self:follow_loop(L, s, pr) end
-      self.steady_t = steady and (self.steady_t or s.t) or nil
-      done, tmo = steady and s.t - self.steady_t > 1.0, P.EXIT_TMO
-    end
+    -- then only climb a little and level off
+    local level, slow
+    a_des, nlim, level, slow = self:slow_down(s, h_r, math.min(clr, clr_pred), self.quick and 2 * P.EXIT_H or P.EXIT_HMAX)
+    -- on the downwind half of the loop: fly the rest of it, it leads out of the lee and gains energy. Turning
+    -- there instead can come close to the hill.
+    local down = g3.dot(pr.that, L.xw)
+    if self.finish == nil then self.finish = down > 0.3 end
+    self.finish = self.finish and down > 0 and math.max(math.abs(pr.e_r), math.abs(pr.e_n)) < P.EPATH * L.R
+    if self.finish then a_des, nlim = self:follow_loop(L, s, pr) end
+    local upwind = g3.dot(s.v, L.xw) < -0.3 * g3.norm(s.v) -- away from the hill, not along it
+    local steady = level and not self.finish and (slow or self.quick and upwind)
+    self.steady_t = steady and (self.steady_t or s.t) or nil
+    local done = steady and s.t - self.steady_t >= (self.quick and 0 or 1.0)
+    local tmo = self.quick and P.EXIT_T or P.EXIT_TMO
     if done or s.t - self.t_state > tmo then
       self:goto_state(M.STANDBY, self.reason)
       self.latched = true
