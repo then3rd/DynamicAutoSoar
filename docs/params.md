@@ -45,7 +45,7 @@ The parameter index order is fixed by `PARAM_ORDER` in `ds_soar.lua`. Only appen
 | CAPT_TMO | 15 | ENTRY timeout, s |
 | EXIT_V | 1.4 | exit: airspeed to slow down to before handing over, × VC (at least 1.15·VMIN_X) |
 | EXIT_HMAX | 60 | exit: excess speed is traded for height up to this height above the crest, m. Keep it below the altitude fence. If still fast there, it flies level until slow or EXIT_TMO: a heavy, slippery airframe (L/D 30) in 12–14 m/s wind needs about 120 to get down to EXIT_V |
-| RIDGE | 1 | 1 = ridge soaring: main switch at mid, while seeking a DS entry (again after a failed one, 3 at most), and after DS · 0 = none: mid slows down and hands back, high refuses if DS is not ready |
+| RIDGE | 1 | 1 = ridge soaring: main switch at mid, while seeking a DS entry (again when the loop ends, up to 3 failures in a row), and after DS · 0 = none: mid slows down and hands back, high refuses if DS is not ready |
 | LAND_FN | 302 | RC aux function of the 2-position LAND switch (`RCx_OPTION 302`); 0 = no switch. Needs a landing point in the site file |
 | RDG_H | 40 | ridge soaring: height above the crest it does not go much over, m. Excess goes into speed, then it moves out of the lift |
 | RDG_S | 15 | ridge soaring: distance upwind of the crest, m. Moves further out by itself when low, to keep 2·HMARG + 3 m from the slope |

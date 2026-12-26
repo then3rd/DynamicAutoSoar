@@ -4,9 +4,9 @@
 -- States: STANDBY -> ENTRY -> LOOP -> EXIT -> STANDBY, with ABORT (pull up) from any active state.
 -- RIDGE soars the windward side, SEEK does the same while looking for a DS entry, LAND loses height by the
 -- landing point and holds there (ds/ridge.lua).
--- The switches say what to fly: main MID RIDGE, main HIGH DS (SEEK until it is ready, and again after an entry
--- that failed, up to MAX_TRIES entries), LAND on LAND. From the loop, EXIT comes first: it trades the excess
--- speed for height. It leads to RIDGE, SEEK or LAND, or with RIDGE = 0 to STANDBY, and a health fault always
+-- The switches say what to fly: main MID RIDGE, main HIGH DS (SEEK until it is ready, and again when the loop ends,
+-- unless for a STOP reason or after MAX_TRIES failed entries in a row), LAND on LAND. From the loop, EXIT comes
+-- first: it trades the excess speed for height. It leads to RIDGE, SEEK or LAND, or with RIDGE = 0 to STANDBY, and a health fault always
 -- to STANDBY.
 -- Pilot override (main switch low, stick input, base mode change) releases immediately from any state.
 --
@@ -30,8 +30,9 @@ M.STANDBY, M.ENTRY, M.LOOP, M.EXIT, M.ABORT, M.RIDGE, M.LAND, M.SEEK = 0, 1, 2, 
 M.NAMES = { [0] = "STANDBY", "ENTRY", "LOOP", "EXIT", "ABORT", "RIDGE", "LAND", "SEEK" }
 local SOARING = { [M.RIDGE] = true, [M.LAND] = true, [M.SEEK] = true }
 
-local MAX_TRIES = 3 -- DS entries each time the main switch goes HIGH
+local MAX_TRIES = 3 -- failed DS entries in a row before the main switch must leave HIGH
 local RETRY = { slow = true, ["capture timeout"] = true, ["path error"] = true, ["energy reserve"] = true }
+local STOP = { terrain = true, vne = true, ["max loops"] = true } -- no more DS until the main switch leaves HIGH
 
 M.DEFAULTS = {
   MODE = 2, VC = 16, LDMAX = 20, NMAX = 6, NPLAN = 4, DERATE = 0.8, NEXIT = 4, RMIN = 20, RMAX = 90, RSTEP = 0.1, AZSTEP = 5,
@@ -57,7 +58,7 @@ function M.new(params, site)
   for k, v in pairs(params or {}) do self.P[k] = v end
   self.site = site
   self.state = M.STANDBY
-  self.tries = 0 -- DS entries that failed since the main switch went HIGH
+  self.tries = 0 -- DS entries that failed in a row
   self.latched = false -- main switch must go LOW (with RIDGE = 0: leave HIGH) before another engagement
   self:reset_loop_stats()
   return self
@@ -186,7 +187,8 @@ end
 
 -- Is this the moment to engage? Turning round in the lee when slow can hit the hill, so do not start against the way
 -- the loop turns unless fast. When already soaring, also wait for some energy, and for the
--- crest point (where the loop is).
+-- crest point (where the loop is). With more speed and height the heading there does not matter: the entry corrects it
+-- (simulated from random states at 8-14 m/s wind).
 function M:ds_moment(s)
   local P, site = self.P, self.site
   local ready, why = self:readiness(s)
@@ -198,7 +200,8 @@ function M:ds_moment(s)
     elseif SOARING[self.state] then
       if h < 4 or s.tas < 1.4 * P.VC then
         ready, why = false, "low energy"
-      elseif math.abs(c) > 25 or math.abs(g3.dot(s.v, site.lee)) > 0.2 * math.abs(v_a) then
+      elseif math.abs(c) > 25
+        or (h < 10 or s.tas < 1.6 * P.VC) and math.abs(g3.dot(s.v, site.lee)) > 0.2 * math.abs(v_a) then
         ready, why = false, "position"
       end
     end
@@ -341,17 +344,19 @@ function M:update(s)
   if self.state == M.STANDBY then
     local ready, why = self:ds_moment(s)
     local want = self:wanted(s)
-    if want ~= self.refused then self.refused = nil end -- a refusal lasts until the switches ask for something else
-    if want and not self.latched and not self.refused then
-      if want == "DS" and ready then
+    if want ~= self.refused then self.refused = nil end
+    if want and not self.latched and not s.stick then -- a held stick would release it again at once
+      if want == "DS" and ready and not (self.refused and P.RIDGE > 0) then -- else SEEK first, for more energy
         self:start_ds(s, h_r)
       else
         local soar, why_not = false, nil
         if want ~= "DS" or P.RIDGE > 0 then soar, why_not = self:ridge_readiness(s, want == "LAND") end
+        -- a late takeover, not at the flick of the switch: not where the wind carries it over the crest
+        if soar and self.refused and s_r > h_r - 10 then soar, why, why_not = false, "lee", "lee" end
         if soar then
           self:start_ridge(want == "LAND" and M.LAND or M.RIDGE, s, "engage")
-        else
-          self.refused = want
+        elseif not self.refused or s.t - self.t_refused > 10 then -- keeps trying, but not every flicker of the reason
+          self.refused, self.t_refused = want, s.t
           self.reason = "not ready: " .. tostring(want == "DS" and why or why_not)
         end
       end
@@ -448,19 +453,25 @@ function M:update(s)
     local done = steady and s.t - self.steady_t >= (self.quick and 0 or 1.0)
     local tmo = self.quick and P.EXIT_T or P.EXIT_TMO
     if done or s.t - self.t_state > tmo then
-      local land = self:wanted(s) == "LAND"
-      if not self.quick and (land or P.RIDGE > 0) and self:ridge_readiness(s, land) then
-        -- DS ended by itself: not again until the switch leaves HIGH, unless the entry failed (no full loop yet:
-        -- the first one counts from part-way round)
+      local want, in_lee = self:wanted(s), false
+      local land = want == "LAND"
+      if not self.quick and (land or P.RIDGE > 0) then
+        -- failed entry: no full loop yet (the first one counts from part-way round)
         local failed = self.loops < 2 and RETRY[self.reason]
-        if failed then self.tries = self.tries + 1 end
-        self.ds_done = s.sw == 2 and not (failed and self.tries < MAX_TRIES)
+        self.tries = failed and self.tries + 1 or 0
+        self.ds_done = s.sw == 2 and (STOP[self.reason] or self.tries >= MAX_TRIES)
         if failed and self.ds_done then self.reason = self.reason .. ", " .. MAX_TRIES .. " tries" end
-        self:start_ridge(land and M.LAND or M.RIDGE, s, self.reason)
-        return self:command(s, a_des, nlim, out)
+        local ok, why = self:ridge_readiness(s, land)
+        in_lee = why == "lee"
+        if ok then
+          self:start_ridge(land and M.LAND or M.RIDGE, s, self.reason)
+        elseif in_lee and want == "DS" and not self.ds_done and h_r > 30 and self:ds_moment(s) then
+          self:start_ds(s, h_r) -- too deep in the lee to soar home, but the loop is right here
+        end
+        if self.state ~= M.EXIT then return self:command(s, a_des, nlim, out) end
       end
       self:goto_state(M.STANDBY, self.reason)
-      self.latched = true
+      self.latched = not in_lee or self.ds_done -- out of the lee it may take over again
       out.state, out.reason = self.state, self.reason
       return out
     end

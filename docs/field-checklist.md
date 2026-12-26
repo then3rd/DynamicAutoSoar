@@ -34,7 +34,7 @@ Each step is gated on a log review of the previous one. Never skip a step. Raise
 | F1a | Ridge soaring (main switch mid), `DS_MODE 2`. First with `DS_RDG_S` +20 m and in shadow. | Holds height, stays upwind of the crest, turns away from the hill. `DSG.Clr` ≥ 2·`HMARG`. Override drills. |
 | F1b | LAND, first with `DS_LAND_H` 40. | Comes down by the landing point, says "holding: take over". LAND off goes back to ridge soaring. |
 | F2 | Autonomous tilted circles **above** the crest in the wind (no shear), `DS_RIDGE 0`, `DS_NMAX 4`, `DS_ZOFS` +20 m. | Path RMS < 0.1 R. Override drills at altitude. Script `Dt` 99th percentile < 30 ms. |
-| F3 | Autonomous DS: `DS_NMAX 6`, `DS_RMIN` large, `DS_MAXLOOPS 3`, then automatic exit. `DS_RIDGE 0` first, then 1. | Loop energy flat or rising (`DSL.E`). Clearance ≥ `HMARG` with margin. Exit slows to about `EXIT_V`·VC and hands over level, upwind of the crest. Try it with the switch at mid too. Leaving it at high allows up to 3 entries if they fail early. |
+| F3 | Autonomous DS: `DS_NMAX 6`, `DS_RMIN` large, `DS_MAXLOOPS 3`, then automatic exit. `DS_RIDGE 0` first, then 1. | Loop energy flat or rising (`DSL.E`). Clearance ≥ `HMARG` with margin. Exit slows to about `EXIT_V`·VC and hands over level, upwind of the crest. Try it with the switch at mid too. Left at high it keeps seeking DS again after low-energy exits, and gives up after 3 failed entries in a row. |
 | F4 | Raise `DS_NMAX` 6 → 8 → 10 → 12 and `DS_NPLAN` with it. Enable the governor (`DS_VMAX`). | Peak `Nm` ≤ NMAX + 1 away from the shear crossing. The crossing itself adds gust load on top: check it against the airframe limit at every step. Airframe and servos show no flutter or slop. |
 | F5 | Sustained sessions (`DS_MAXLOOPS 0`). Adapt `ZOFS` in flight. Wind shifts. | Long-run stability. No false exits. |
 
@@ -42,11 +42,11 @@ Each step is gated on a log review of the previous one. Never skip a step. Raise
 | Reason | What it means / what to check |
 |---|---|
 | `terrain` | Predicted or actual clearance below `HMARG`. Check the site survey, `ZOFS` and `TILT`. |
-| `not ready: direction` | At engagement: slower than 2.1·VC and flying along the crest against the loop direction, which can end in the hill. Turn round or into the wind, or change the direction switch, then switch low and high again. |
-| `not ready: far` / `not ready: high` | At engagement: too far upwind for the present speed, or too high and fast for a sensible first loop. Come closer or lower, then switch low and high again. |
+| `not ready: direction` | At engagement: slower than 2.1·VC and flying along the crest against the loop direction, which can end in the hill. Turn round or into the wind, or change the direction switch. It takes over by itself once ready; switch low to stay manual. |
+| `not ready: far` / `not ready: high` | At engagement: too far upwind for the present speed, or too high and fast for a sensible first loop. Come closer or lower; it then takes over by itself. |
 | `not ready: lee` / `not ready: no windward profile` | Ridge soaring: too far behind the crest, or the site file does not cover the windward slope. |
 | `waiting for DS: …` | Ridge soaring until DS is possible: `low energy`, `direction` (this leg goes against the loop), `position` (too far along the crest), or a DS reason. |
-| `…, 3 tries` | Three DS entries failed, so it only ridge soars. Usually too little wind or energy. Switch to mid and high again to retry. |
+| `…, 3 tries` | Three DS entries failed in a row, so it only ridge soars. Usually too little wind or energy. Switch to mid and high again to retry. |
 | `low` | Ridge soaring or LAND: not enough lift. Released heading upwind: take over at once. |
 | `slow` / `vne` | Airspeed outside `VMIN_X` / `VNE`. Too little wind, or a gust. |
 | `energy falling` / `energy reserve` | The shear is too weak for this loop. Check `ZOFS` (loop not centred on the layer) and the wind. |

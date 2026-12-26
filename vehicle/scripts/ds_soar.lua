@@ -10,7 +10,7 @@
  Required firmware params: see vehicle/params/ds_common.parm.
 
  Fly FBWA/FBWB/CRUISE upwind of the crest, then use the main switch (RCx_OPTION = DS_SW_FN, default 300):
-   HIGH dynamic soaring: ridge soars to seek an entry (SEEK), and tries again if one fails, 3 entries at most
+   HIGH dynamic soaring: ridge soars to seek an entry (SEEK), and tries again when the loop ends, up to 3 failures in a row
    MID  ridge soaring; from the loop it slows down and levels off first (DS_RIDGE 0: and then releases)
    LOW  released at once. So do any mode change and a stick deflection > DS_STICK, in any state.
  After a release, and after boot, the switch must go LOW before the script takes control again.

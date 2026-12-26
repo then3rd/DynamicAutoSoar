@@ -320,6 +320,26 @@ def test_loop_ended_by_itself_goes_on_soaring_until_switched_again():
     assert r.transitions[5][1:] == ("RIDGE", "max loops") and r.transitions[6][0] > 101.9
 
 
+@pytest.mark.parametrize("events, why", [
+    ([(60.0, "land", True), (75.0, "land", False)], "land switch"),
+    ([(60.0, "sw", 1), (62.0, "sw", 2)], "pilot")])
+def test_ds_resumes_while_the_switch_is_high(events, why):
+    r, _ = soar(10, 140, [(0.0, "sw", 2), *events])
+    s = states(r)
+    i = reasons(r).index(why)
+    assert not r.crashed and s[i] == "EXIT" and s[-3:] == ["SEEK", "ENTRY", "LOOP"]
+
+
+def test_refusal_does_not_need_the_switch_cycled():
+    r = run(Scenario(W=10, T=40, start="slope", v0=1.05 * 16, seed=2, params={"DIRN": 0}))
+    assert reasons(r)[0] == "not ready: slow" and states(r)[1] == "SEEK" and not r.crashed
+
+
+def test_held_stick_does_not_latch():
+    r = run(Scenario(W=10, T=8, events=[(0.0, "stick", True), (2.0, "stick", False)]))
+    assert states(r) == ["STANDBY", "ENTRY", "LOOP"] and r.transitions[1][0] == pytest.approx(2.0, abs=0.03)
+
+
 def test_failed_entry_is_tried_again():
     r, _ = soar(10, 100, [(0.0, "sw", 2)], plane="Ahi", noise=1, gust=0.15)
     s = states(r)

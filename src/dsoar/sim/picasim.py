@@ -476,7 +476,7 @@ def run(link: Link, site: Site, params: dict, T: float = 120.0, h_engage: float 
                 sw = min(sw, 1) if auto else sw
             elif state == 0 and sw > 0 and t - nag > 8.0:
                 nag = t
-                log(f"t={t:6.1f} still MANUAL, you fly: set the main switch low, then up again"
+                log(f"t={t:6.1f} still MANUAL, you fly: " + ("set the main switch low, then up again" if fsm.latched else "takes over when ready")
                     + (f" ({reason})" if reason else ""))
                 rc.say("warnng", "manual")
         else:

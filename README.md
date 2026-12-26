@@ -132,16 +132,18 @@ The switches:
 How engagement and release work:
 - **Engage:** fly FBWA, CRUISE or FBWB upwind above the crest, then use the main switch. After a release, and after boot, it must
   go low once first. A refusal shows as "not ready: …", for example "direction": slower than 2.1·VC and flying along the crest against the loop direction.
+  **It keeps trying while the switch is up and takes over by itself once ready** (not while a stick is deflected): switch low to stay manual.
 - **Ridge soaring to DS:** it waits for enough height, dives for speed on a leg in the loop direction, and enters by the
-  crest point. This can be a minute after you switch high. In weak lift it never gets there and keeps soaring.
+  crest point: on any heading above 1.6·VC and 10 m, else flying along the crest. This can be a minute after you switch high. In weak lift it never gets there and keeps soaring.
 - **Failed entry:** if DS ends before a full loop (slow, capture timeout, path error, energy reserve), it seeks another entry,
-  up to 3 each time the switch goes high. Then it ridge soars ("slow, 3 tries"). Not with `DS_RIDGE 0`.
+  up to 3 failures in a row. Then it ridge soars ("slow, 3 tries") until the switch has left high. Not with `DS_RIDGE 0`.
 - **No lift:** below the crest (LAND: below half of `DS_LAND_H`) it turns upwind and releases ("low").
 - **Direction:** `DS_DIRN` 1 clockwise (default), -1 counter-clockwise, 0 automatic from the approach; the optional switch overrides it
   (high, low, mid). It is fixed at engagement, and the GCS shows it.
 - **Exit:** switch mid, or LAND on. The aircraft leaves the loop upwind, trades its excess speed for height and is in a steady glide
   at about 1.4·VC, after 20 s at the latest. Then it ridge soars, or with `DS_RIDGE 0` releases. `DS_MAXLOOPS` and low-energy exits do the
-  same, and except after a failed entry, DS starts again only after the switch has left high. Health exits (EKF, GPS, RC, fence, overrun)
+  same. With the switch still high it then seeks DS again, except after a terrain abort, overspeed or `DS_MAXLOOPS`: those need the switch to leave high.
+  Too deep in the lee to ridge soar, it goes straight back into the loop if above 30 m, else releases until you have flown it out. Health exits (EKF, GPS, RC, fence, overrun)
   only climb out and level off upwind, so they release still fast.
 - **Release:** happens instantly on switch low, any mode change or stick deflection, also during an exit.
   The firmware also drops scripted control if the script stops sending commands for 1 s.
