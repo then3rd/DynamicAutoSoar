@@ -243,6 +243,7 @@ def test_rc_engage_direction_and_exit(dirn):
     calls = ["fm-lch", "manual", "active", "right" if dirn > 0 else "left", "SCRIPTS/YAAPU/circle", "deact", "SCRIPTS/INAV/soarng",
              "landin", "manual"]
     assert [x for x in said if x in calls] == calls
+    assert said[:said.index("active")].count("auto") == 1 and sum("MANUAL off" in x for x in log) == 1
     assert any(x.endswith("turning " + ("clockwise" if dirn > 0 else "counter-clockwise")) for x in log)
 
 
@@ -275,7 +276,7 @@ def test_rc_crash_and_launch_with_the_switch_up():
     assert fake.launches == 3 and not res.crashed
     names = [n for _, n, _ in res.transitions]
     assert names[0] == "RIDGE" and names[-2:] == ["ENTRY", "LOOP"]
-    assert "AUTO" in log[0] and "auto" in said
+    assert "AUTO" in log[0] and "auto" in said and not any("MANUAL off" in x for x in log)  # it never was manual
 
 
 def test_rc_says_when_it_stays_manual():

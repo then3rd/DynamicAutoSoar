@@ -493,12 +493,15 @@ def run(link: Link, site: Site, params: dict, T: float = 120.0, h_engage: float 
             "sw": sw, **inputs, "ekf_ok": True, "gps_ok": True, "rc_ok": True, "mode_ok": True,
             "fence_ok": True, "overrun": False}))
         if int(out.state) != state:
+            takes_over = rc and state == 0 and not auto  # until now you flew
             state = int(out.state)
             transitions.append((t, Fsm.NAMES[state], out.reason))
-            log(f"t={t:6.1f} {Fsm.NAMES[state]} ({out.reason}) h={-p[2]:.0f} m tas={tas:.0f} m/s")
+            log(f"t={t:6.1f} {'MANUAL off: ' if takes_over else ''}{Fsm.NAMES[state]} ({out.reason}) h={-p[2]:.0f} m tas={tas:.0f} m/s")
             if state == 0:
                 auto, nag = False, t
             if rc:
+                if takes_over and Fsm.NAMES[state] != "SEEK":  # which says it itself
+                    rc.say("auto")
                 rc.say(*STATE_CALLS[Fsm.NAMES[state]], *(reason_call(out.reason) if out.reason != reason else ()))
             if state == 1:
                 n_loop = 0
