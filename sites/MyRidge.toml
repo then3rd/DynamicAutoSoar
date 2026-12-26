@@ -1,3 +1,5 @@
+# Tuned with the Jart at 11-14 m/s in our PicaSim wind (`just picasim-build`): 4 of 7 flights of 120 s kept looping, 3 lost speed
+# and crashed.
 lat = 40.3274  # pin, on the crest
 lon = -111.9793
 wind_from = 225.0  # deg true
@@ -7,3 +9,6 @@ h_engage = 20.0  # m above the crest: the test pilot asks for DS
 [params]
 RIDGE = 1
 TILT = 30
+ZOFS = 0
+XMARG = 5
+VMIN_X = 14

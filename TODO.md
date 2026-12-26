@@ -8,7 +8,6 @@ No warning when manual mode exited. Every tstate change should have a notice.
 - App or Glider GPS to terrain mesh
 Learn wind direction based on crab vector/velocity
 - Autodiscovery of ideal circuit for given wind dir/speed
-- Improved PicaSim shear layer and compression zone physics?
 
 ## P3
 - Simulate high wind + heavy glider for transonic speed testing
@@ -24,6 +23,7 @@ Learn wind direction based on crab vector/velocity
 - [x] Clockwise/Counter direction control (`DS_DIRN`, optional switch `DS_DIR_FN`)
 
 ## P2
+- [x] Improved PicaSim shear layer and compression zone physics (`just picasim-build`)
 - [x] Transmitter call-outs from the sim: mode changes, alarms (USB serial mode, `radio/`)
 - [x] Seek a DS entry with the switch at HIGH, and again after a failed one (`SEEK`)
 - [x] Autonomous ridge soaring and landing approach (altitude loss) (`DS_RIDGE`, LAND switch `DS_LAND_FN`)

@@ -5,10 +5,12 @@
 #   tools/run_picasim.sh [dsoar-picasim options]          e.g. --T 120 --set NMAX=5
 #   SCENERY=UtahRidge tools/run_picasim.sh               a place from sites/ with its tuning, or a stock 3D scenery
 #   W=14 TURB=0 GUST=0.2 HEADLESS=1 tools/run_picasim.sh  wind m/s, turbulence scale, gust fraction, no window
+#   SHEAR=2 GROWTH=0.12 SPEEDUP=1 tools/run_picasim.sh    our wind, see tools/build_picasim.sh: shear layer thickness at the
+#                          crest m, its growth per m downwind, compression over the crest; SHEAR=0 SPEEDUP=0: PicaSim's own
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 PS="$ROOT/external/picasim"
-W="${W:-11}"; TURB="${TURB:-1}"; GUST="${GUST:-0}"; PLANE="${PLANE:-Jart}"; SCENERY="${SCENERY:-MountainsDynamicSoaring3D}"
+W="${W:-11}"; TURB="${TURB:-1}"; GUST="${GUST:-0}"; SHEAR="${SHEAR:-2}"; GROWTH="${GROWTH:-0.12}"; SPEEDUP="${SPEEDUP:-1}"; PLANE="${PLANE:-Jart}"; SCENERY="${SCENERY:-MountainsDynamicSoaring3D}"
 RUN="${RUN:-}" # suffix for this run's files, for runs side by side (dsoar-scenery tune)
 if ss -Hltnp "sport = :7777" | grep .; then
   echo "port 7777 is taken (above), probably by a leftover PicaSim: stop it first" >&2; exit 1
@@ -30,9 +32,12 @@ if [ -f "$ROOT/sites/$SCENERY.toml" ]; then
   FLOWN="dsoar$RUN"
   set -- --site "$ROOT/sites/$SCENERY.toml" "$@"
 fi
-sed -e "s/mWindSpeed=\"[^\"]*\"/mWindSpeed=\"$W\"/" -e "s/mTurbulenceAmount=\"[^\"]*\"/mTurbulenceAmount=\"$TURB\"/" \
+sed -e "s/mWindSpeed=\"[^\"]*\"/mWindSpeed=\"$W\" mShearLayerThickness=\"$SHEAR\" mShearLayerGrowth=\"$GROWTH\" mCrestSpeedup=\"$SPEEDUP\"/" -e "s/mTurbulenceAmount=\"[^\"]*\"/mTurbulenceAmount=\"$TURB\"/" \
     -e "s/mWindGustAmplitudeFraction=\"[^\"]*\"/mWindGustAmplitudeFraction=\"$GUST\"/" \
     "$ENVS/$SCENERY.xml" > "$ENVS/dsoar$RUN.xml"
+
+grep -q mCrestSpeedup squashfs-root/usr/bin/PicaSim ||
+  echo "flying PicaSim's own wind: for the shear layer and crest compression run 'just picasim-build'"
 
 # separate settings folder, so your own PicaSim settings are untouched
 export XDG_DATA_HOME="$PS/home$RUN"

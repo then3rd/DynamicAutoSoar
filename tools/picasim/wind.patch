@@ -1,0 +1,285 @@
+Hooks for dsoar_wind.h in PicaSim v1.9.2, applied by tools/build_picasim.sh.
+The context lines are from PicaSim, Copyright (c) 2026 Danny Chapman, https://github.com/Rowlhouse/PicaSim, under the
+PolyForm Noncommercial License 1.0.0: https://polyformproject.org/licenses/noncommercial/1.0.0
+
+diff --git a/source/PicaSim/Environment.cpp b/source/PicaSim/Environment.cpp
+index bf993c8..8f2ed15 100644
+--- a/source/PicaSim/Environment.cpp
++++ b/source/PicaSim/Environment.cpp
+@@ -454,6 +454,48 @@ static float GetWindSpeedAtHeight(float freeWindSpeed, float height, float bound
+     return windSpeed;
+ }
+ 
++//======================================================================================================================
++float Environment::GetFetch(float x, float y) const
++{
++    unsigned i, j;
++    mTerrain.GetIndex(x, y, i, j);
++    const Heightfield::HeightfieldRuntime& heightfield = mTerrain.GetHeightfield();
++    const int n = heightfield.getSize();
++    const Vector3 pos = heightfield.getPos(i, j);
++    const float a = ClampToRange((x - pos.x) / heightfield.getCellSize(), 0.0f, 1.0f);
++    const float b = ClampToRange((y - pos.y) / heightfield.getCellSize(), 0.0f, 1.0f);
++    const float f1 = mFetch[Heightfield::calcIndex(i, j, n)] * (1 - a) + mFetch[Heightfield::calcIndex(i + 1, j, n)] * a;
++    const float f2 = mFetch[Heightfield::calcIndex(i, j + 1, n)] * (1 - a) + mFetch[Heightfield::calcIndex(i + 1, j + 1, n)] * a;
++    return f1 * (1 - b) + f2 * b;
++}
++
++//======================================================================================================================
++float Environment::GetShearedWindSpeed(const Vector3& pos, float freeWindSpeed, float zeroWindHeight, float terrainHeight, float outerGain) const
++{
++    const EnvironmentSettings& es = SimHost::Get().GetSettings().mEnvironmentSettings;
++    const float depth = zeroWindHeight - terrainHeight;
++    const dsoar::Layer layer = dsoar::layerAt(depth, GetFetch(pos.x, pos.y), es.mShearLayerThickness, es.mShearLayerGrowth);
++    const float z = pos.z - zeroWindHeight;
++    const float attached = outerGain * GetWindSpeedAtHeight(freeWindSpeed, pos.z - terrainHeight, es.mBoundaryLayerDepth);
++    const float outer = outerGain * GetWindSpeedAtHeight(freeWindSpeed, Maximum(z, layer.thickness), es.mBoundaryLayerDepth);
++    return dsoar::layerSpeed(attached, outer, dsoar::leeSpeed(freeWindSpeed, es.mRotorTendency, depth), z, layer);
++}
++
++//======================================================================================================================
++dsoar::Flow Environment::GetHillFlow(const Vector3& pos, const Vector3& windDirection, float zeroWindHeight) const
++{
++    // Beyond the terrain its edge goes on level
++    const Heightfield::HeightfieldRuntime& heightfield = mTerrain.GetHeightfield();
++    const int last = heightfield.getSize() - 1;
++    const Vector3 sw = heightfield.getPos(0, 0);
++    const Vector3 ne = heightfield.getPos(last, last);
++    return dsoar::hillFlow([&](float r)
++    {
++        return GetZeroWindHeight(
++            ClampToRange(pos.x + r * windDirection.x, sw.x, ne.x), ClampToRange(pos.y + r * windDirection.y, sw.y, ne.y));
++    }, Maximum(pos.z - zeroWindHeight, 0.0f));
++}
++
+ //======================================================================================================================
+ TurbulenceData Environment::PrepareTurbulenceData(const Vector3& pos)
+ {
+@@ -525,13 +567,27 @@ TurbulenceData Environment::PrepareTurbulenceData(const Vector3& pos)
+     float angularAmount = 1.2f;
+     float linearAmount = 0.02f;
+     size_t numScales = sizeof(distScales)/sizeof(distScales[0]);
++
++    dsoar::Layer layer = {1.0f, 0.0f};
++    float layerGradient = 0.0f;
++    float wavelengths[sizeof(distScales)/sizeof(distScales[0])];
++    for (size_t iScale = 0 ; iScale != numScales ; ++iScale)
++        wavelengths[iScale] = distScales[iScale] * refDist;
++    if (es.mShearLayerThickness > 0.0f)
++    {
++        layer = dsoar::layerAt(zeroWindHeight - terrainHeight, GetFetch(pos.x, pos.y), es.mShearLayerThickness, es.mShearLayerGrowth);
++        const Vector3 dz(0, 0, 0.25f * layer.thickness);
++        layerGradient = (
++            GetShearedWindSpeed(pos + dz, es.mWindSpeed / mLaunchGain, zeroWindHeight, terrainHeight, 1.0f) -
++            GetShearedWindSpeed(pos - dz, es.mWindSpeed / mLaunchGain, zeroWindHeight, terrainHeight, 1.0f)) / (2.0f * dz.z);
++    }
+     for (size_t iScale = 0 ; iScale != numScales ; ++iScale)
+     {
+         float distScale = distScales[iScale];
+ 
+         // Mix in velocity from a height distance that depends on the wavelength
+         float aspectRatio = 0.1f;
+-        float shearVel = es.mShearTurbulence * (u1 - u0) * aspectRatio * distScale / refDist;
++        float shearVel = (1.0f - layer.separated) * es.mShearTurbulence * (u1 - u0) * aspectRatio * distScale / refDist;
+         const Vector3 shearTurbulence(shearVel, shearVel * 0.5f, shearVel * 0.2f);
+ 
+         const Vector3 turbulence = groundAndThermalTurbulence + shearTurbulence;
+@@ -565,6 +621,16 @@ TurbulenceData Environment::PrepareTurbulenceData(const Vector3& pos)
+         turbulenceData.mTurbulencePerX += (dTdx * amount * angularAmount) * turbulence;
+         turbulenceData.mTurbulencePerY += (dTdy * amount * angularAmount) * turbulence;
+         //turbulenceData.mTurbulencePerZ += (dTdz * amount * angularAmount) * turbulence;
++
++        if (layer.separated > 0.0f)
++        {
++            const float v = es.mTurbulenceAmount * es.mShearTurbulence *
++                dsoar::eddyAmplitude(wavelengths, (int) numScales, (int) iScale, layerGradient, layer);
++            const Vector3 eddy(v, v * 0.75f, v * 0.75f);
++            turbulenceData.mTurbulence     += T    * eddy;
++            turbulenceData.mTurbulencePerX += dTdx * eddy;
++            turbulenceData.mTurbulencePerY += dTdy * eddy;
++        }
+     }
+ 
+     IwAssert(ROWLHOUSE, turbulenceData.mTurbulence == turbulenceData.mTurbulence);
+@@ -639,6 +705,8 @@ Vector3 Environment::GetWindAtPosition(const Vector3& pos, uint32 windType, cons
+         windDirection = mWindDirection;
+     }
+ 
++    freeWindSpeed /= mLaunchGain;
++
+     float referenceDecayWindSpeed = 7.0f;
+     if (freeWindSpeed > referenceDecayWindSpeed)
+     {
+@@ -707,7 +775,34 @@ Vector3 Environment::GetWindAtPosition(const Vector3& pos, uint32 windType, cons
+     float slope = wind.z / hypotf(wind.x, wind.y);
+     float windSpeed = GetWindSpeedAtHeight(freeWindSpeed, pos.z - terrainHeight, es.mBoundaryLayerDepth);
+ 
+-    if (pos.z < zeroWindHeight && (zeroWindHeight - terrainHeight) > 0.01f)
++    const bool belowSheet = pos.z < zeroWindHeight && (zeroWindHeight - terrainHeight) > 0.01f;
++    if (es.mShearLayerThickness > 0.0f || es.mCrestSpeedup > 0.0f)
++    {
++        float gain = 1.0f;
++        if (es.mCrestSpeedup > 0.0f)
++        {
++            const dsoar::Flow flow = GetHillFlow(pos, windDirection, zeroWindHeight);
++            gain = dsoar::crestGain(flow.u, es.mCrestSpeedup);
++            // Lift, levelling off towards the ground under the sheet
++            const float horizontal = hypotf(wind.x, wind.y);
++            wind.x /= horizontal;
++            wind.y /= horizontal;
++            wind.z = flow.w * (belowSheet ? ClampToRange((pos.z - terrainHeight) / (zeroWindHeight - terrainHeight), 0.0f, 1.0f) : 1.0f);
++        }
++        else if (slope > 0.0f && !belowSheet)
++        {
++            gain = 1.0f / (1.0f + slope);
++            wind.z /= gain; // as below: the lift is not reduced
++        }
++
++        if (es.mShearLayerThickness > 0.0f)
++            windSpeed = GetShearedWindSpeed(pos, freeWindSpeed, zeroWindHeight, terrainHeight, gain);
++        else if (belowSheet)
++            windSpeed = gain * GetAdjustedWindSpeedBelowZeroWindHeight(windSpeed, pos.z, zeroWindHeight, terrainHeight, es.mRotorTendency);
++        else
++            windSpeed *= gain;
++    }
++    else if (belowSheet)
+     {
+         windSpeed = GetAdjustedWindSpeedBelowZeroWindHeight(windSpeed, pos.z, zeroWindHeight, terrainHeight, es.mRotorTendency);
+     }
+@@ -764,6 +859,7 @@ void Environment::InitZeroFlowHeightfield(LoadingScreenHelper* loadingScreen)
+ 
+     int n = heightfield.getSize();
+     mZeroFlowHeightfield.resize(n*n);
++    mFetch.assign(n*n, 0.0f);
+ 
+     for (int i = 0 ; i < n ; ++i)
+     {
+@@ -831,6 +927,13 @@ void Environment::InitZeroFlowHeightfield(LoadingScreenHelper* loadingScreen)
+ 
+                 // 2nd order FD has f''(x) = (f(x+2h) - 2 f(x+h) + f(x) ) / h^2
+                 float minAllowedZ = offset + 2.0f * z1 - z2;
++                if (es.mShearLayerThickness > 0.0f)
++                {
++                    minAllowedZ = 2.0f * z1 - z2 - dsoar::sheetCurvature(maxD2ZDR2, (z1 - z2) / delta) * Square(delta);
++                    const float ground = Maximum(heightfield.getPos(i, j).z, plainHeight);
++                    // Bumps lift the sheet a little too, without a lee
++                    mFetch[index] = Maximum(z, minAllowedZ) - ground > 0.3f ? GetFetch(pos1.x, pos1.y) + delta : 0.0f;
++                }
+                 if (z < minAllowedZ)
+                     z = minAllowedZ;
+             }
+@@ -870,6 +973,16 @@ void Environment::InitZeroFlowHeightfield(LoadingScreenHelper* loadingScreen)
+             }
+         }
+     }
++
++    mLaunchGain = 1.0f;
++    if (es.mCrestSpeedup > 0.0f)
++    {
++        Vector3 pos = es.mObserverPosition;
++        const float zeroWindHeight = GetZeroWindHeight(pos.x, pos.y);
++        pos.z = zeroWindHeight + 10.0f;
++        // Not below 1: a launch from the foot of a hill must not make a storm on top
++        mLaunchGain = Maximum(dsoar::crestGain(GetHillFlow(pos, windDir, zeroWindHeight).u, es.mCrestSpeedup), 1.0f);
++    }
+ }
+ 
+ //======================================================================================================================
+diff --git a/source/PicaSim/Environment.h b/source/PicaSim/Environment.h
+index 1052503..5ce3e0a 100644
+--- a/source/PicaSim/Environment.h
++++ b/source/PicaSim/Environment.h
+@@ -6,6 +6,7 @@
+ #include "Skybox.h"
+ #include "ThermalManager.h"
+ #include "Runway.h"
++#include "dsoar_wind.h"
+ 
+ #include <set>
+ #include <memory>
+@@ -69,6 +70,15 @@ public:
+ 
+     float GetZeroWindHeight(float x, float y) const;
+ 
++    /// dsoar: distance downwind of where the flow separated, 0 where it is attached
++    float GetFetch(float x, float y) const;
++
++    /// dsoar: horizontal wind speed with the separated shear layer. outerGain scales the wind above the layer.
++    float GetShearedWindSpeed(const Vector3& pos, float freeWindSpeed, float zeroWindHeight, float terrainHeight, float outerGain) const;
++
++    /// dsoar: change of the wind over the hills, by compression and lift, as fractions of the free wind
++    dsoar::Flow GetHillFlow(const Vector3& pos, const Vector3& windDirection, float zeroWindHeight) const;
++
+     uint32 GetChecksum() const {return mChecksum;}
+ 
+     float GetSurfaceRoughness(const Vector3& pos) const;
+@@ -120,6 +130,8 @@ private:
+ 
+     /// The absolute height of the zero flow transition. This will be different to the terrain height when the flow separates. 
+     std::vector<float> mZeroFlowHeightfield;
++    std::vector<float> mFetch; // dsoar: see GetFetch
++    float mLaunchGain = 1.0f; // dsoar: of the wind 10 m above the launch point. mWindSpeed is the wind there.
+ 
+     // Note that the skybox can be a panorama or a simple skybox
+     Skybox mSkybox;
+diff --git a/source/PicaSim/GameSettings.cpp b/source/PicaSim/GameSettings.cpp
+index f03deb2..aa95d71 100644
+--- a/source/PicaSim/GameSettings.cpp
++++ b/source/PicaSim/GameSettings.cpp
+@@ -1175,6 +1175,9 @@ EnvironmentSettings::EnvironmentSettings() :
+     mShearTurbulence(1.0f),
+     mBoundaryLayerDepth(100.0f),
+     mDeadAirTurbulence(1.0f),
++    mShearLayerThickness(0.0f),
++    mShearLayerGrowth(0.0f),
++    mCrestSpeedup(0.0f),
+     mAllowBungeeLaunch(false),
+     mThermalDensity(10.0f),
+     mThermalRange(1000.0f),
+@@ -1228,6 +1231,9 @@ bool EnvironmentSettings::WriteToDoc(TiXmlDocument& doc) const
+     WRITE_DOUBLE_ATTRIBUTE(mShearTurbulence);
+     WRITE_DOUBLE_ATTRIBUTE(mBoundaryLayerDepth);
+     WRITE_DOUBLE_ATTRIBUTE(mDeadAirTurbulence);
++    WRITE_DOUBLE_ATTRIBUTE(mShearLayerThickness);
++    WRITE_DOUBLE_ATTRIBUTE(mShearLayerGrowth);
++    WRITE_DOUBLE_ATTRIBUTE(mCrestSpeedup);
+ 
+     WRITE_ATTRIBUTE(mAllowBungeeLaunch);
+ 
+@@ -1316,6 +1322,11 @@ bool EnvironmentSettings::ReadFromDoc(TiXmlDocument& doc, bool readAll)
+     READ_ATTRIBUTE(mShearTurbulence);
+     READ_ATTRIBUTE(mBoundaryLayerDepth);
+     READ_ATTRIBUTE(mDeadAirTurbulence);
++    // Absent from other sceneries, which must not inherit these from the last one
++    mShearLayerThickness = mShearLayerGrowth = mCrestSpeedup = 0.0f;
++    READ_ATTRIBUTE(mShearLayerThickness);
++    READ_ATTRIBUTE(mShearLayerGrowth);
++    READ_ATTRIBUTE(mCrestSpeedup);
+ 
+     READ_ATTRIBUTE(mAllowBungeeLaunch);
+ 
+@@ -1352,6 +1363,8 @@ SettingsChangeActions EnvironmentSettings::GetSettingsChangeActions(SettingsChan
+     COMPARE_FOR_AIRESET(mWindBearing);
+     COMPARE_FOR_WIND(mWindSpeed);
+     COMPARE_FOR_WIND(mSeparationTendency);
++    COMPARE_FOR_WIND(mShearLayerThickness);
++    COMPARE_FOR_WIND(mCrestSpeedup);
+     COMPARE_FOR_TERRAIN(mRunwayType);
+     COMPARE_FOR_TERRAIN(mRunwayPosition);
+     COMPARE_FOR_TERRAIN(mRunwayAngle);
+diff --git a/source/PicaSim/GameSettings.h b/source/PicaSim/GameSettings.h
+index 188449d..70f49ca 100644
+--- a/source/PicaSim/GameSettings.h
++++ b/source/PicaSim/GameSettings.h
+@@ -646,6 +646,11 @@ struct EnvironmentSettings : public Settings
+     float mDeadAirTurbulence;
+     float mBoundaryLayerDepth;
+ 
++    // dsoar: all 0 gives the original wind
++    float mShearLayerThickness; ///< of the layer separating from a crest, m
++    float mShearLayerGrowth; ///< of its thickness, per m downwind
++    float mCrestSpeedup; ///< strength of the compression over a crest, 1 is linear theory
++
+     bool mAllowBungeeLaunch;
+ 
+     float mThermalDensity; // per km^2

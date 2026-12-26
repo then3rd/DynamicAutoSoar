@@ -29,6 +29,7 @@ Each crossing adds airspeed (Rayleigh cycle; Richardson 2012, `Dynamic soaring.p
 | `src/dsoar/sim/glider6dof.py`, `json_backend.py` | Moment-based 6DOF (spanwise strips in the shear), ArduPilot SITL JSON backend (`dsoar-json`) |
 | `src/dsoar/sim/gluesim.py` | Runs the **real** `ds_soar.lua` on mocked ArduPilot bindings, with MAVLink wind messages |
 | `src/dsoar/sim/picasim.py` | Flies the vehicle Lua in [PicaSim](https://github.com/Rowlhouse/PicaSim), an independent RC slope sim (`dsoar-picasim`, `tools/run_picasim.sh`) |
+| `tools/picasim/` | Our wind for PicaSim: `dsoar_wind.h` and the patch that hooks it in (`tools/build_picasim.sh`) |
 | `src/dsoar/ground/` | Wind bridge: drivers (Modbus RTU ultrasonic, NMEA MWV, UDP JSON for ESP32/sim, replay), filters, uplink (`dsoar-wx`) |
 | `sites/` | Real places for PicaSim with their tuning (`dsoar-scenery`) |
 | `src/dsoar/tools/` | `dsoar-site` (survey → `ds_site.lua`), `dsoar-logs` (per-loop table, shear-layer fit → `DS_ZOFS`, `DS_WK`) |
@@ -46,6 +47,7 @@ uv run dsoar-sim --W 10 --gust 0.15 --dir-sigma 10   # gusty
 uv run dsoar-sim --W 10 --noise 1                    # realistic sensor errors (0 = ideal)
 uv sync --extra viz && uv run dsoar-sim --W 10 --T 30 --plot --animate out/ds.gif   # figure + replay
 W=11 tools/run_picasim.sh --T 120  # same Lua in PicaSim; put its Linux AppImage in external/picasim first
+just picasim-build                 # once, after the first PicaSim run: adds our shear layer and crest compression, see below
 SCENERY=UtahRidge just picasim 14 --rc   # a real place from sites/, see below (or a stock 3D scenery, by its file name)
 just picasim 11 --rc               # fly PicaSim yourself with an RC transmitter on USB, see below
 just tui                           # pick, launch and watch any of these sims in a terminal UI
@@ -78,6 +80,24 @@ Aileron or elevator past half travel also releases DS. PicaSim pauses 2 s after 
 the main switch at mid or high and hands off the sticks, and it climbs out, ridge soars and (high) goes on to DS by itself. After a
 manual launch or a release the main switch must go low once before it engages; until then it says "still MANUAL". Ctrl-C ends the session and writes the CSV. For other
 channels use e.g. `--channels=1,-2,4,5,6,7,8` (same order as the table, negative = reversed).
+
+### The wind in PicaSim
+PicaSim's own wind has no thin shear layer (the lee is only slowed, over its whole depth), and it slows the air in front of a crest without
+speeding it up over the top. `just picasim-build` builds PicaSim 1.9.2 from source with `tools/picasim/dsoar_wind.h` (needs the
+[Linux build packages](https://github.com/Rowlhouse/PicaSim#linux-build) and 3 GB of disk) and installs it in the unpacked AppImage. After that all PicaSim flights have:
+- **Shear layer**: it separates at the crest and thickens downwind, over a calm lee with a weak reverse flow. Its turbulence is strongest inside it.
+- **Compression**: potential flow over the hill along the wind, so slower air at the foot, faster over the crest, fading with height, and the lift that goes with it.
+- **Wind speed** `W` is the wind 10 m above the launch point; far upwind it is weaker.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `SHEAR` | 2 | layer thickness at the crest, m; 0 = PicaSim's own lee |
+| `GROWTH` | 0.12 | its growth per m downwind |
+| `SPEEDUP` | 1 | strength of the compression; 0 = PicaSim's own windward side and lift |
+
+`SHEAR=0 SPEEDUP=0 just picasim 11` flies the original wind. The default scenery (and so `just fleet`) needs it for sustained loops: its lift behind
+the crest was PicaSim's own, and in our wind DS ends there after about one loop. Use the places in `sites/`, which are tuned for our wind. These are textbook values, not measured at any site. The compression is worked out in two
+dimensions, so it is too strong over a lone knoll. PicaSim's licence allows noncommercial use only, also for this build.
 
 ### Real places
 `sites/<name>.toml` stores a place (USA, USGS elevation) with its wind direction, launch point (also where you stand to watch) and DS tuning. Fly one with

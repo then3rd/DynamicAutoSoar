@@ -34,6 +34,10 @@ plot *args:
 picasim wind="11" *args:
     W={{ wind }} tools/run_picasim.sh {{ args }}
 
+# Build PicaSim with our shear layer and crest compression, once; then all PicaSim flights use them
+picasim-build:
+    tools/build_picasim.sh
+
 # Same as picasim, without a window
 picasim-headless wind="11" *args:
     HEADLESS=1 W={{ wind }} tools/run_picasim.sh {{ args }}

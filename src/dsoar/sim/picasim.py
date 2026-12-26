@@ -213,7 +213,7 @@ class Pilot:
     """Slope-soars back and forth upwind of the crest; asks for DS when high, fast and heading the right way."""
 
     def __init__(self, lua: LuaHost, site: Site, vc: float, h_engage: float, dirn: float = 1.0,
-                 s_track: float = -35.0, half_leg: float = 70.0):
+                 s_track: float = -15.0, half_leg: float = 70.0):
         self.gd, self.lua, self.vc, self.h_engage = lua.require("ds/guidance"), lua, vc, h_engage
         a = math.radians(site.lee_az)
         self.lee = np.array([math.cos(a), math.sin(a), 0.0])
@@ -225,8 +225,8 @@ class Pilot:
         c, s, h = float(p @ self.along), float(p @ self.lee), -p[2]
         if c * self.side > self.half_leg:
             self.side = -self.side
-        d = self.along * self.side + self.lee * np.clip((self.s_track - s) / 30.0, -1, 1)
-        d /= np.linalg.norm(d)
+        a = np.clip(np.clip((self.s_track - s) / 30.0, -1, 1) - wind / max(tas, 1.0), -0.95, 0.95)  # crab into the wind
+        d = self.along * self.side * math.sqrt(1 - a * a) + self.lee * a
         if self.straight or va @ d < -0.2 * tas:
             d = -self.lee  # always turn away from the hill
         high = h > self.h_engage

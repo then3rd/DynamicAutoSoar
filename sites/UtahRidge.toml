@@ -1,5 +1,5 @@
-# Tuned in PicaSim with the Jart for 14-18 m/s wind. In less, DS fades and the glider can get stuck in the lee; in more, ridge
-# soaring stops at the terrain check before DS starts.
+# Tuned with the Jart at 11-14 m/s in our PicaSim wind (`just picasim-build`): 6 of 7 flights of 120 s kept looping, 1 lost speed
+# and crashed.
 lat = 40.32742249165505  # pin, on the crest
 lon = -111.97930725711139
 wind_from = 225.0  # deg true
@@ -11,3 +11,6 @@ h_engage = 34.0  # m above the crest: the test pilot asks for DS
 RIDGE = 1
 RDG_S = 8
 VMIN_X = 14
+ZOFS = -2.5
+TILT = 30
+XMARG = 10
