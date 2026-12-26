@@ -57,8 +57,9 @@ def _time(v: dict) -> list[str]:
 
 
 def picasim(v: dict, plane: str, csv: str | None = None) -> Command:
+    site = {"SCENERY": v["site"]} if v.get("site") else {}
     return Command(["tools/run_picasim.sh", *(["--csv", csv] if csv else []), *_time(v), *(["--rc"] if v.get("rc") else [])],
-                   {"PLANE": plane, "HEADLESS": "1" if v["HEADLESS"] else "", **{k: v[k] for k in ("W", "TURB", "GUST")}})
+                   {"PLANE": plane, "HEADLESS": "1" if v["HEADLESS"] else "", **{k: v[k] for k in ("W", "TURB", "GUST")}, **site})
 
 
 def closed_loop(v: dict) -> Command:
@@ -116,6 +117,11 @@ class Launcher(App):
                         if target == "picasim":
                             yield Label("Plane")
                             yield Select.from_values(AIRCRAFT, value="Jart", allow_blank=False, id="plane", compact=True)
+                        if target in ("picasim", "fleet"):
+                            places = sorted(p.stem for p in (ROOT / "sites").glob("*.toml"))
+                            yield Label("Site")
+                            yield Select([("stock", ""), *((p, p) for p in places)], value="", allow_blank=False,
+                                         id=f"{target}-site", compact=True)
                         for name, label in checks:
                             yield Checkbox(label, id=f"{target}-{name}", compact=True)
                     if target == "fleet":
@@ -145,6 +151,8 @@ class Launcher(App):
         """The form's values, or None (with the bad field focused) if a number is wrong."""
         _, numbers, checks = FORMS[target]
         v = {name: self.query_one(f"#{target}-{name}", Checkbox).value for name, _ in checks}
+        if target in ("picasim", "fleet"):
+            v["site"] = self.query_one(f"#{target}-site", Select).value
         for name, label, _ in numbers:
             box = self.query_one(f"#{target}-{name}", Input)
             v[name] = box.value.strip()

@@ -18,6 +18,7 @@ def test_commands():
     c = tui.picasim(PICA | {"rc": True}, "Ahi")
     assert c.argv == ["tools/run_picasim.sh", "--rc"]
     assert c.env == {"PLANE": "Ahi", "HEADLESS": "", "W": "14", "TURB": "0", "GUST": "0.2"}
+    assert tui.picasim(PICA | {"site": "UtahRidge"}, "Ahi").env["SCENERY"] == "UtahRidge"
     c = tui.picasim(PICA | {"T": "60", "HEADLESS": True}, "Ahi", "out/fleet_Ahi.csv")
     assert c.argv == ["tools/run_picasim.sh", "--csv", "out/fleet_Ahi.csv", "--T", "60"]
     assert c.env["HEADLESS"] == "1"

@@ -1,0 +1,9 @@
+lat = 40.3274  # pin, on the crest
+lon = -111.9793
+wind_from = 225.0  # deg true
+launch = 30.0  # m upwind of the pin
+h_engage = 20.0  # m above the crest: the test pilot asks for DS
+
+[params]
+RIDGE = 1
+TILT = 30

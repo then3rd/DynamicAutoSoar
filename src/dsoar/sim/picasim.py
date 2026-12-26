@@ -25,6 +25,7 @@ import signal
 import socket
 import struct
 import time
+import tomllib
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from pathlib import Path
@@ -203,7 +204,7 @@ def load_site(data: Path, scenery: str) -> Site:
     n, lo, hi = int(pan["nx"]), float(pan["minZ"]), float(pan["maxZ"])
     raw = np.fromfile(data / pan["heightmapFile"], "<u2").reshape(n, n).T
     return survey(raw * (hi - lo) / 65535 + lo, float(pan["dx"]),
-                  (float(env["mObserverPosition.x"]), float(env["mObserverPosition.y"])),
+                  [float(pan.get(f"pin{k.upper()}", env[f"mObserverPosition.{k}"])) for k in "xy"],  # pin: ours, from sites/
                   float(env["mWindSpeed"]), float(env["mWindBearing"]))
 
 
@@ -218,7 +219,7 @@ class Pilot:
         self.lee = np.array([math.cos(a), math.sin(a), 0.0])
         self.along = np.array([-self.lee[1], self.lee[0], 0.0])
         self.side, self.entry_side = 1.0, -1.0 if dirn >= 0 else 1.0
-        self.s_track, self.half_leg = s_track, half_leg
+        self.s_track, self.half_leg, self.straight = s_track, half_leg, False  # straight: only fly out into the wind
 
     def update(self, p, va, q, tas, f_body, wind) -> tuple[np.ndarray, bool]:
         c, s, h = float(p @ self.along), float(p @ self.lee), -p[2]
@@ -226,7 +227,7 @@ class Pilot:
             self.side = -self.side
         d = self.along * self.side + self.lee * np.clip((self.s_track - s) / 30.0, -1, 1)
         d /= np.linalg.norm(d)
-        if va @ d < -0.2 * tas:
+        if self.straight or va @ d < -0.2 * tas:
             d = -self.lee  # always turn away from the hill
         high = h > self.h_engage
         v_ref = max((1.6 if high else 1.1) * self.vc, 1.3 * wind)  # fast enough not to be blown over the back
@@ -384,16 +385,18 @@ def run(link: Link, site: Site, params: dict, T: float = 120.0, h_engage: float 
         csv_path: Path | None = None, log=lambda s: None, gain: float = 1.0, rc=None) -> Result:
     """Fly for T seconds with `Pilot`, or with a person on `rc` (its read() gives a Radio, or None to finish)."""
     if rc is None:
-        params = {**params, "RIDGE": 0}  # `Pilot` does the slope soaring
+        params = {"RIDGE": 0, **params}  # `Pilot` does the slope soaring, or with RIDGE = 1 only the climb after launch
     lua = LuaHost()
     Fsm = lua.require("ds/fsm")
     lua_site = lua.require("ds/site").new(lua.table(site.table()), lua.vec([0, 0, 0]))
     fsm = Fsm.new(lua.table(params), lua_site)
     pilot = Pilot(lua, site, fsm.P.VC, h_engage, fsm.P.DIRN)
+    pilot.straight = fsm.P.RIDGE > 0
     est, rates = Estimator(), RateLoop(gain)
     rows, transitions, loops, err = [], [], [], []
     t, state, n_loop, sw, crashed = 0.0, 0, 0, 1, False
     reason, idle, radio, skip = None, 0.0, Radio(launch=True), math.inf  # skip: frames to ignore, all of them before the first launch
+    auto, nag = False, 0.0  # auto: launched with the main switch up, flies itself until it soars; nag: time of the last reminder
     link.frame()
     if rc:
         link.send("reset", "pause")
@@ -411,11 +414,12 @@ def run(link: Link, site: Site, params: dict, T: float = 120.0, h_engage: float 
             if radio.launch and not was.launch:
                 link.send("reset", "unpause")
                 est, rates, fsm = Estimator(), RateLoop(gain), Fsm.new(lua.table(params), lua_site)
-                fsm.latched = True  # a DS switch left on must go low first
-                reason = None
+                auto = radio.ds > 0 and fsm.P.RIDGE > 0
+                fsm.latched = True  # a DS switch left on must go low first, unless `auto` does that
+                reason, nag = None, t
                 state, n_loop, sw, crashed, skip, air_t = 0, 0, 2, False, 3, t
-                log(f"t={t:6.1f} launched")
-                rc.say("fm-lch")  # flight mode launch
+                log(f"t={t:6.1f} launched: " + ("AUTO, climbing out to soar" if auto else "MANUAL, you fly"))
+                rc.say("fm-lch", "auto" if auto else "manual")  # flight mode launch
         try:
             batch = link.frame()
         except (TimeoutError, ConnectionError) as e:
@@ -455,12 +459,34 @@ def run(link: Link, site: Site, params: dict, T: float = 120.0, h_engage: float 
         inputs = {"stick": False}
         if rc:
             w_pilot = np.zeros(3)
-            sw = 0 if s.agl < 0.3 else radio.ds
+            sw, sw_was = 0 if s.agl < 0.3 else radio.ds, sw
             # stick override as in ds_soar.lua, at the DS_STICK default
             inputs = {"stick": max(map(abs, radio.sticks[:2])) > 0.5, "dirn": radio.dirn, "land": radio.land}
+            if auto and state == 0:
+                if inputs["stick"] or sw == 0:
+                    auto = False
+                    fsm.latched, nag = True, t
+                    log(f"t={t:6.1f} MANUAL, you fly ({'stick' if inputs['stick'] else 'crashed' if crashed else 'switch'})")
+                    rc.say("manual")
+                else:
+                    w_pilot, _ = pilot.update(p, s.va, q, tas, f, float(np.hypot(*(s.v - s.va)[:2])))
+                    sw = 0 if sw_was else 1  # off and on again until ridge soaring takes over
+            elif auto:  # soar up before asking for DS
+                auto = -p[2] < min(h_engage, 0.85 * fsm.P.RDG_H)
+                sw = min(sw, 1) if auto else sw
+            elif state == 0 and sw > 0 and t - nag > 8.0:
+                nag = t
+                log(f"t={t:6.1f} still MANUAL, you fly: set the main switch low, then up again"
+                    + (f" ({reason})" if reason else ""))
+                rc.say("warnng", "manual")
         else:
             w_pilot, ready = pilot.update(p, s.va, q, tas, f, float(np.hypot(*(s.v - s.va)[:2])))
-            if state == 0:
+            if params["RIDGE"]:
+                if state == 0:
+                    sw = 0 if sw else 1  # off and on again until ridge soaring takes over
+                elif -p[2] > h_engage:
+                    sw = 2
+            elif state == 0:
                 sw = 2 if ready else 1  # back to mid between engagements, which also clears the latch
         out = fsm.update(fsm, lua.table({
             "t": t, "p": lua.vec(p), "v": lua.vec(s.v), "q": lua.quat(q), "f_body": lua.vec(f), "tas": tas,
@@ -470,6 +496,8 @@ def run(link: Link, site: Site, params: dict, T: float = 120.0, h_engage: float 
             state = int(out.state)
             transitions.append((t, Fsm.NAMES[state], out.reason))
             log(f"t={t:6.1f} {Fsm.NAMES[state]} ({out.reason}) h={-p[2]:.0f} m tas={tas:.0f} m/s")
+            if state == 0:
+                auto, nag = False, t
             if rc:
                 rc.say(*STATE_CALLS[Fsm.NAMES[state]], *(reason_call(out.reason) if out.reason != reason else ()))
             if state == 1:
@@ -477,7 +505,7 @@ def run(link: Link, site: Site, params: dict, T: float = 120.0, h_engage: float 
                 log(f"t={t:6.1f} turning {'clockwise' if fsm.L.dirn >= 0 else 'counter-clockwise'}")
                 if rc:
                     rc.say("right" if fsm.L.dirn >= 0 else "left")
-        elif rc and out.reason != reason:  # refused, waiting, holding
+        elif rc and out.reason != reason and not (auto and state == 0):  # refused, waiting, holding
             log(f"t={t:6.1f} {Fsm.NAMES[state]}: {out.reason} h={-p[2]:.0f} m tas={tas:.0f} m/s")
             if out.reason and "waiting" not in out.reason:
                 rc.say(*(("disabl",) if "not ready" in out.reason else ()), *reason_call(out.reason))
@@ -486,7 +514,7 @@ def run(link: Link, site: Site, params: dict, T: float = 120.0, h_engage: float 
             n_loop = int(fsm.last_loop.n)
             loops.append({**LuaHost.to_dict(fsm.last_loop), "t": t})
         w_cmd = np.radians([out.p, out.q, out.r]) if out.engage else w_pilot
-        if rc and not out.engage:
+        if rc and not out.engage and not auto:
             u = np.clip(radio.sticks, -1, 1)
             rates.i = np.zeros(3)
         else:
@@ -497,7 +525,7 @@ def run(link: Link, site: Site, params: dict, T: float = 120.0, h_engage: float 
             err.append((lg["er"] ** 2 + lg["en"] ** 2) / lg["R"] ** 2)
         wind = s.v - s.va
         rows.append({
-            "t": t, "state": state, "x": p[0], "y": p[1], "h": -p[2], "s": float(p @ pilot.lee), "tas": tas,
+            "t": t, "state": state, "sw": sw, "x": p[0], "y": p[1], "h": -p[2], "s": float(p @ pilot.lee), "tas": tas,
             "gs": float(np.linalg.norm(s.v)), "n": -f[2] / G, "clear": s.agl, "wind": float(np.hypot(*wind[:2])),
             "wind_n": wind[0], "wind_e": wind[1], "wind_d": wind[2],
             **{k: lg.get(k, math.nan) for k in ("th", "er", "en", "R", "ncmd")},
@@ -551,14 +579,17 @@ def main(argv=None):
     ap.add_argument("--vc", type=float, help="best-glide speed (default: from --plane)")
     ap.add_argument("--ld", type=float, help="best L/D (default: from --plane)")
     ap.add_argument("--gain", type=float, help="rate-loop gain scale (default: from --plane)")
-    ap.add_argument("--h-engage", type=float, default=40.0, help="height above the crest to engage at, m")
+    ap.add_argument("--h-engage", type=float, help="height above the crest to engage at, m (default: from --site, or 40, or 20 with --rc)")
+    ap.add_argument("--site", type=Path, help="sites/<name>.toml with the tuning for this scenery (--set wins)")
     ap.add_argument("--set", nargs="*", default=[], help="DS params, e.g. TILT=40 ZOFS=2")
     ap.add_argument("--csv", type=Path, default=Path("out/picasim.csv"))
     a = ap.parse_args(argv)
     if a.plane not in AIRCRAFT and None in (a.vc, a.ld):
         ap.error(f"unknown plane {a.plane}: give --vc and --ld")
     vc, ld, gain = (d if x is None else x for x, d in zip((a.vc, a.ld, a.gain), AIRCRAFT.get(a.plane, (0, 0, 1))))
-    params = {"VC": vc, "LDMAX": ld, "VMIN_X": 0.875 * vc} | {k.upper(): float(v) for k, v in (kv.split("=") for kv in a.set)}
+    tuning = tomllib.loads(a.site.read_text()) if a.site else {}
+    h_engage = a.h_engage if a.h_engage is not None else tuning.get("h_engage", 20.0 if a.rc else 40.0)
+    params = {"VC": vc, "LDMAX": ld, "VMIN_X": 0.875 * vc} | tuning.get("params", {}) | {k.upper(): float(v) for k, v in (kv.split("=") for kv in a.set)}
     rc = open_radio([int(c) for c in a.channels.split(",")], a.joystick) if a.rc else None
     T = a.T if a.T is not None else math.inf if rc else 120.0
     if rc:
@@ -570,7 +601,7 @@ def main(argv=None):
     if rc:  # finish the loop and still write the CSV
         signal.signal(signal.SIGINT, lambda *_: setattr(rc, "stop", True))
     try:
-        res = run(link, site, params, T, a.h_engage, a.csv, log=lambda s: print(s, flush=True), gain=gain, rc=rc)
+        res = run(link, site, params, T, h_engage, a.csv, log=lambda s: print(s, flush=True), gain=gain, rc=rc)
     finally:
         link.close()
     print(res.summary())

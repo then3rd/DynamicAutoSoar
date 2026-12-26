@@ -47,13 +47,17 @@ fleet wind="11" *args:
       PLANE=$p W={{ wind }} tools/run_picasim.sh --csv out/fleet_$p.csv {{ args }} || true
     done
 
+# Real places as PicaSim sceneries: add, list, tune, e.g. `just scenery tune UtahRidge RDG_S=10,20 --save`
+scenery *args:
+    uv run dsoar-scenery {{ args }}
+
 # List aircraft for PLANE=...: the ones with known settings, then all that PicaSim ships
 planes:
     @echo "Ready to fly:"
     @uv run python -c "from dsoar.sim.picasim import AIRCRAFT; print(*sorted(AIRCRAFT), sep='\n')"
     @echo
     @echo "All in PicaSim (others need --vc and --ld):"
-    @ls external/picasim/squashfs-root/usr/share/picasim/data/SystemSettings/Aeroplane | sed 's/\.xml$//'
+    @ls external/picasim/squashfs-root/usr/share/picasim/data/SystemSettings/Aeroplane | grep -v ^dsoar | sed 's/\.xml$//'
 
 # ArduPilot SITL with MAVProxy, HEADLESS=1 for none (needs a built checkout at $AP or external/ardupilot)
 sitl wind="10":

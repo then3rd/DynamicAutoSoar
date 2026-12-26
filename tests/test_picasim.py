@@ -141,6 +141,22 @@ def test_closed_loop_over_protocol():
     assert ps.wobble(res.rows)["p"] < 25
 
 
+def test_vehicle_ridge_soaring_leads_to_ds():
+    wf = RidgeWind(W=11.0, seed=1)
+    fake = FakePicaSim(wf)
+    fake.start()
+    t = site_table(wf)
+    site = ps.Site(np.zeros(3), t["lee_az"], t["profile"], 11.0, wf.dir_from)
+    link = ps.Link(port=fake.port)
+    try:
+        res = ps.run(link, site, {"VC": 16, "LDMAX": 20, "RIDGE": 1}, T=90.0, h_engage=20.0)
+    finally:
+        link.close()
+    names = [n for _, n, _ in res.transitions]
+    assert not res.crashed
+    assert names[0] == "RIDGE" and "SEEK" in names and "LOOP" in names
+
+
 class ScriptedRadio:
     """Runs a generator of Radio values, one per read; it can look at the log lines so far."""
 
@@ -224,7 +240,7 @@ def test_rc_engage_direction_and_exit(dirn):
     assert trans == [
         ("ENTRY", "engage"), ("LOOP", "captured"), ("EXIT", "pilot"), ("RIDGE", "pilot"),
         ("LAND", "land switch"), ("STANDBY", "switch")]
-    calls = ["fm-lch", "active", "right" if dirn > 0 else "left", "SCRIPTS/YAAPU/circle", "deact", "SCRIPTS/INAV/soarng",
+    calls = ["fm-lch", "manual", "active", "right" if dirn > 0 else "left", "SCRIPTS/YAAPU/circle", "deact", "SCRIPTS/INAV/soarng",
              "landin", "manual"]
     assert [x for x in said if x in calls] == calls
     assert any(x.endswith("turning " + ("clockwise" if dirn > 0 else "counter-clockwise")) for x in log)
@@ -245,21 +261,34 @@ def test_rc_release(release, why):
     assert (res.rows[-1]["ail"], res.rows[-1]["ele"]) == release.sticks[:2]
 
 
-def test_rc_crash_relaunch_and_latch():
+def test_rc_crash_and_launch_with_the_switch_up():
     def script(log):
         yield ps.Radio()
         yield ps.Radio(launch=True)
         yield from until(log, "down:", ps.Radio((0.0, 0.2, 0.0)))
         yield from [ps.Radio(ds=2)] * 5
         log.clear()
-        yield from [ps.Radio(ds=2, launch=True)] * 40  # DS switch still high: must not engage
-        assert any("launched" in x for x in log) and not any("ENTRY" in x for x in log)
-        yield from [ps.Radio(ds=0)] * 3
-        yield from until(log, "ENTRY", ps.Radio(ds=2))
+        yield ps.Radio(ds=2, launch=True)
+        yield from until(log, "LOOP", ps.Radio(ds=2))  # hands off
 
-    res, _, fake, _ = fly_rc(script)
+    res, log, fake, said = fly_rc(script)
     assert fake.launches == 3 and not res.crashed
-    assert [n for _, n, _ in res.transitions] == ["ENTRY"]
+    names = [n for _, n, _ in res.transitions]
+    assert names[0] == "RIDGE" and names[-2:] == ["ENTRY", "LOOP"]
+    assert "AUTO" in log[0] and "auto" in said
+
+
+def test_rc_says_when_it_stays_manual():
+    def script(log):
+        yield ps.Radio()
+        yield ps.Radio(ds=2, launch=True)
+        yield from until(log, "MANUAL", ps.Radio((0.0, 0.6, 0.0), ds=2))  # takes over during the launch
+        yield from until(log, "still MANUAL", ps.Radio(ds=2))
+
+    res, log, _, said = fly_rc(script)
+    assert any("low, then up again" in x for x in log)
+    assert said.count("manual") >= 2 and "warnng" in said
+    assert not res.transitions
 
 
 def test_joystick_channels(monkeypatch, tmp_path):

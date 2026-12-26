@@ -1,4 +1,5 @@
 # TODO
+No warning when manual mode exited. Every tstate change should have a notice.
 
 ## P1
 - Front side loop

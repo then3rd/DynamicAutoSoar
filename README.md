@@ -30,6 +30,7 @@ Each crossing adds airspeed (Rayleigh cycle; Richardson 2012, `Dynamic soaring.p
 | `src/dsoar/sim/gluesim.py` | Runs the **real** `ds_soar.lua` on mocked ArduPilot bindings, with MAVLink wind messages |
 | `src/dsoar/sim/picasim.py` | Flies the vehicle Lua in [PicaSim](https://github.com/Rowlhouse/PicaSim), an independent RC slope sim (`dsoar-picasim`, `tools/run_picasim.sh`) |
 | `src/dsoar/ground/` | Wind bridge: drivers (Modbus RTU ultrasonic, NMEA MWV, UDP JSON for ESP32/sim, replay), filters, uplink (`dsoar-wx`) |
+| `sites/` | Real places for PicaSim with their tuning (`dsoar-scenery`) |
 | `src/dsoar/tools/` | `dsoar-site` (survey → `ds_site.lua`), `dsoar-logs` (per-loop table, shear-layer fit → `DS_ZOFS`, `DS_WK`) |
 | `vehicle/scripts/` | `ds_soar.lua` (ArduPilot glue), `modules/ds/{geom,guidance,plan,ridge,site,fsm,wxlink}.lua`, vendored `MAVLink/` |
 | `vehicle/params/` | `ds_common.parm` (required firmware settings), `ds_initial.parm` (first-flight DS_*), `ds_sitl.parm` |
@@ -45,7 +46,7 @@ uv run dsoar-sim --W 10 --gust 0.15 --dir-sigma 10   # gusty
 uv run dsoar-sim --W 10 --noise 1                    # realistic sensor errors (0 = ideal)
 uv sync --extra viz && uv run dsoar-sim --W 10 --T 30 --plot --animate out/ds.gif   # figure + replay
 W=11 tools/run_picasim.sh --T 120  # same Lua in PicaSim; put its Linux AppImage in external/picasim first
-SCENERY=UtahRidge just picasim 11 --rc   # another scenery: any 3D one in PicaSim's SystemSettings/Environment, without .xml
+SCENERY=UtahRidge just picasim 14 --rc   # a real place from sites/, see below (or a stock 3D scenery, by its file name)
 just picasim 11 --rc               # fly PicaSim yourself with an RC transmitter on USB, see below
 just tui                           # pick, launch and watch any of these sims in a terminal UI
 just fleet 11 --T 60               # every aircraft in picasim.py AIRCRAFT, with a wobble score each
@@ -67,15 +68,30 @@ first (radio already switched on) and choose "USB Joystick (HID)" on it. PicaSim
 | CH1, CH2, CH4 | Aileron, elevator, rudder |
 | CH5, 3-position | Main: low you fly, mid ridge soaring, high DS |
 | CH6, 3-position | Loop direction, read at engagement: low counter-clockwise, mid automatic, high clockwise |
-| CH7 | Launch: each flip to high throws the glider, also in flight or after a crash |
+| CH7 | Launch: each flip to high throws the glider, also in flight or after a crash. Main switch low: you fly the launch; mid or high: automatic |
 | CH8, 2-position | LAND: high loses height by the landing point and holds there (`--land=-40,0`: m downwind of the crest, m along it) |
 
 On a Zorro, SB and SC are 3-position switches (CH5, CH6) SA is momentary (CH7) and SE is LAND (CH8). `edgetx_USB_DS.yml` is a ready-made model. Mix each as a plain switch source at
 weight 100, so that down is high.
 
-Aileron or elevator past half travel also releases DS. PicaSim pauses 2 s after touchdown until the next launch. The terminal shows state changes and why DS was refused. After a
-launch or release the main switch must go low once before it engages. Ctrl-C ends the session and writes the CSV. For other
+Aileron or elevator past half travel also releases DS. PicaSim pauses 2 s after touchdown until the next launch. The terminal shows state changes and why DS was refused. Launch with
+the main switch at mid or high and hands off the sticks, and it climbs out, ridge soars and (high) goes on to DS by itself. After a
+manual launch or a release the main switch must go low once before it engages; until then it says "still MANUAL". Ctrl-C ends the session and writes the CSV. For other
 channels use e.g. `--channels=1,-2,4,5,6,7,8` (same order as the table, negative = reversed).
+
+### Real places
+`sites/<name>.toml` stores a place (USA, USGS elevation) with its wind direction, launch point (also where you stand to watch) and DS tuning. Fly one with
+`SCENERY=<name>`, or pick it as Site in `just tui`; its tuning then applies, and `--set` still wins.
+The ground view is from the launch point, so choose one that sees the lee too (`launch`, `side`).
+```bash
+just scenery add MyRidge 40.3274 -111.9793 --wind-from 225         # pin on the crest; downloads the elevation
+just scenery list
+just scenery tune MyRidge --W 11,14                                # fly the stored tuning headless, side by side
+just scenery tune MyRidge TILT=25,30,35 NPLAN=3,4 --W 14 --save    # try every combination, store the best
+```
+`add` warns if the pin is not on a crest that faces the wind. PicaSim must have run once before (`just picasim`). The `[params]` are DS params without `DS_`
+([list](docs/params.md)). They are tuned to PicaSim's wind and the plane flown: a starting point for the aircraft there, not a
+clearance to fly. Heights are NAVD88, so survey the site itself for `ds_site.lua`.
 
 ### Call-outs on the radio
 In USB serial mode the radio also speaks: launch, state changes, loop direction, why DS was refused, and alarms (low altitude, low

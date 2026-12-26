@@ -20,6 +20,7 @@ dsoar-logs = "dsoar.tools.logs:main"
 dsoar-site = "dsoar.tools.site:main"
 dsoar-json = "dsoar.sim.json_backend:main"
 dsoar-picasim = "dsoar.sim.picasim:main"
+dsoar-scenery = "dsoar.tools.scenery:main"
 dsoar-tui = "dsoar.tools.tui:main"
 
 [project.optional-dependencies]
