@@ -1,0 +1,155 @@
+<!DOCTYPE html>
+<html lang="en">
+<meta charset="utf-8">
+<title>dsoar: pick an area</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+      integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin>
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
+        integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin></script>
+<style>
+  body { margin: 0; display: flex; height: 100vh; font: 14px system-ui, sans-serif; color: #222; }
+  #map { flex: 1; }
+  #side { width: 330px; padding: 12px; box-sizing: border-box; overflow-y: auto; background: #fff; }
+  #side > div { margin-bottom: 12px; }
+  label { display: block; margin: 3px 0; }
+  input[type=text], input[type=number], select { width: 130px; font: inherit; }
+  button { font: inherit; padding: 4px 14px; }
+  #msg { white-space: pre-wrap; } #msg.error { color: #b00020; }
+  .dot { width: 14px; height: 14px; border-radius: 50%; border: 2px solid #fff; box-shadow: 0 0 3px #000; box-sizing: border-box; }
+  .key { display: inline-block; width: 10px; height: 10px; border-radius: 50%; }
+  #svg { width: 100%; height: 170px; background: #f6f6f6; }
+</style>
+<div id="map"></div>
+<div id="side">
+  <div><b>Click on the map sets</b>
+    <label><input type="radio" name="mode" value="pin" checked> <i class="key" style="background:#d62728"></i> crest pin</label>
+    <label><input type="radio" name="mode" value="launch"> <i class="key" style="background:#1f77b4"></i> launch point</label>
+    <label><input type="radio" name="mode" value="area"> <i class="key" style="background:#ff9500"></i> centre of the area</label>
+    You can also drag the dots; the orange corner resizes the area.</div>
+  <div><label>Go to <input type="text" id="goto" placeholder="lat, lon"></label>
+    <label>Wind from <input type="number" id="wind" min="0" max="360" value="270"> deg true</label>
+    <label>Walk <select id="walk"><option value="">off (USGS only)</option></select></label>
+    <span id="size"></span></div>
+  <div><button id="preview">Preview</button> <label style="display:inline"><input type="checkbox" id="relief" checked> show relief</label></div>
+  <div id="msg"></div>
+  <div id="cut" hidden><b>Across the crest</b> (wind from the left)<svg id="svg" viewBox="0 0 300 170"></svg>
+    <span style="color:#555">— USGS</span> <span id="walkkey" style="color:#d62728">— with the walk</span></div>
+  <div><label>Name <input type="text" id="name"></label><button id="save">Save</button></div>
+</div>
+<script>
+const S = /*START*/null, $ = id => document.getElementById(id);
+const say = (t, bad) => { $("msg").textContent = t; $("msg").className = bad ? "error" : ""; };
+const map = L.map("map").setView(S.pin || S.view || [39.5, -98.5], S.pin || S.view ? 15 : 4);
+const usgs = n => L.tileLayer(`https://basemap.nationalmap.gov/arcgis/rest/services/${n}/MapServer/tile/{z}/{y}/{x}`,
+                              { maxNativeZoom: 16, maxZoom: 20, attribution: "USGS The National Map" });
+const topo = usgs("USGSTopo").addTo(map);
+L.control.layers({ Topo: topo, Aerial: usgs("USGSImageryTopo") }).addTo(map);
+map.createPane("relief").style.zIndex = 300;  // under the lines
+L.control.scale().addTo(map);
+
+// metres north, east <-> lat, lon near a point
+const R = 6378137, E2 = 0.00669438, rad = Math.PI / 180;
+const perDeg = lat => { const w = 1 - E2 * Math.sin(lat * rad) ** 2;
+  return [rad * R * (1 - E2) / w ** 1.5, rad * R * Math.cos(lat * rad) / Math.sqrt(w)]; };
+const move = (p, n, e) => { const k = perDeg(p.lat); return L.latLng(p.lat + n / k[0], p.lng + e / k[1]); };
+const diff = (a, b) => { const k = perDeg((a.lat + b.lat) / 2); return [(b.lat - a.lat) * k[0], (b.lng - a.lng) * k[1]]; };
+
+let size = S.size || 2000, relief = null, tracks = null, busy = false;
+const dot = {}, box = L.rectangle([[0, 0], [0, 0]], { color: "#ff9500", weight: 2, fill: false, interactive: false });
+const arrow = L.polyline([], { color: "#d62728", weight: 3, interactive: false });
+const COLOR = { pin: "#d62728", launch: "#1f77b4", area: "#ff9500", corner: "#ff9500" };
+
+function put(k, p) {
+  if (dot[k]) return dot[k].setLatLng(p);
+  dot[k] = L.marker(p, { draggable: true, title: k, icon: L.divIcon({ className: "", iconSize: [14, 14],
+    html: `<div class="dot" style="background:${COLOR[k]}"></div>` }) }).addTo(map);
+  dot[k].on("drag", () => {
+    if (k === "corner") {
+      const d = diff(dot.area.getLatLng(), dot.corner.getLatLng()).map(Math.abs);
+      size = Math.round(Math.min(S.sizes[1], Math.max(S.sizes[0], 2 * Math.max(...d))) / 10) * 10;
+    }
+    draw(k);
+  }).on("dragend", () => draw());
+}
+function draw(held) {
+  if (!dot.pin) return;
+  const c = dot.area.getLatLng(), h = size / 2, p = dot.pin.getLatLng();
+  box.setBounds([move(c, -h, -h), move(c, h, h)]).addTo(map);
+  if (held !== "corner") put("corner", move(c, h, h));
+  const a = $("wind").value * rad;  // from upwind to the pin, with a head
+  const at = (up, side) => move(p, up * Math.cos(a) + side * Math.sin(a), up * Math.sin(a) - side * Math.cos(a));
+  arrow.setLatLngs([[at(250, 0), at(15, 0)], [at(50, 20), at(15, 0), at(50, -20)]]).addTo(map);
+  const off = Math.max(...diff(c, p).map(Math.abs)), near = off > h - S.margin;
+  $("size").textContent = `Area ${size} m, a point every ${(size / S.points).toFixed(2)} m`
+    + (near ? `. The pin must be ${S.margin} m from the edge` : "");
+  $("size").style.color = near ? "#b00020" : "";
+  if (relief) { relief.remove(); relief = null; }
+  $("cut").hidden = true;
+}
+map.on("click", e => {
+  const k = document.querySelector("[name=mode]:checked").value;
+  if (!dot.pin) {
+    const a = $("wind").value * rad;
+    put("pin", e.latlng); put("area", e.latlng); put("launch", move(e.latlng, 30 * Math.cos(a), 30 * Math.sin(a)));
+  } else put(k, e.latlng);
+  draw();
+});
+function showWalk() {
+  if (tracks) tracks.remove();
+  tracks = L.layerGroup((S.walks[$("walk").value] || []).map(t => L.polyline(t, { color: "#c800c8", weight: 2, interactive: false }))).addTo(map);
+}
+$("goto").onchange = () => { const p = $("goto").value.split(/[\s,]+/).filter(Boolean).map(Number);
+  if (p.length === 2 && p.every(isFinite)) map.setView(p, 15); else say("Go to: give lat, lon", true); };
+$("wind").oninput = () => draw();
+$("walk").onchange = () => { showWalk(); draw(); };
+$("relief").onchange = () => relief && relief.setOpacity($("relief").checked ? 0.75 : 0);
+
+async function ask(what) {
+  if (busy) return;
+  if (!dot.pin) return say("Click the crest on the map first", true);
+  const ll = k => { const p = dot[k].getLatLng(); return [p.lat, p.lng]; };
+  const q = { area: ll("area"), pin: ll("pin"), launch: ll("launch"), size, wind_from: +$("wind").value,
+              walk: $("walk").value, name: $("name").value.trim() };
+  busy = $("preview").disabled = $("save").disabled = true;
+  say("Working. A new area takes a while to download...");
+  try {
+    const r = await (await fetch("/" + what, { method: "POST", headers: { "X-Token": S.token }, body: JSON.stringify(q) })).json();
+    say(r.error || r.text, !!r.error);
+    return r.error ? null : r;
+  } catch { say("The server has stopped: run `just scenery pick` again", true); }
+  finally { busy = $("preview").disabled = $("save").disabled = false; }
+}
+$("save").onclick = () => ask("save");
+$("preview").onclick = async () => {
+  const state = () => JSON.stringify([size, $("wind").value, $("walk").value, Object.values(dot).map(d => d.getLatLng())]);
+  const at = state();
+  const r = await ask("preview");
+  if (!r) return;
+  draw();
+  if (at !== state()) return say("Something moved meanwhile: preview again", true);
+  relief = L.imageOverlay("data:image/png;base64," + r.shade, box.getBounds(), { pane: "relief", opacity: $("relief").checked ? 0.75 : 0 }).addTo(map);
+  cut(r);
+};
+function cut(r) {
+  const all = [...r.usgs, ...(r.walk || [])], lo = Math.min(...all.map(p => p[1])), hi = Math.max(5, ...all.map(p => p[1]));
+  const k = Math.min(300 / 500, 140 / (hi - lo)), X = s => 150 + (s - 50) * k, Y = h => 15 + (hi - h) * k;  // same scale both ways
+  const line = (p, c) => `<polyline fill="none" stroke="${c}" stroke-width="1.5" points="${p.map(q => X(q[0]) + "," + Y(q[1])).join(" ")}"/>`;
+  $("svg").innerHTML = `<line x1="${X(0)}" x2="${X(0)}" y1="0" y2="170" stroke="#bbb" stroke-dasharray="3"/>`
+    + `<text x="4" y="166" font-size="10">200 m upwind to 300 m downwind, ${(hi - lo).toFixed(0)} m high, true scale</text>`
+    + line(r.usgs, "#555") + (r.walk ? line(r.walk, "#d62728") : "");
+  $("walkkey").hidden = !r.walk;
+  $("cut").hidden = false;
+}
+
+for (const w of Object.keys(S.walks)) $("walk").add(new Option(w, w));
+$("walk").value = S.walk || "";
+$("name").value = S.name;
+showWalk();
+if (S.pin) {
+  $("wind").value = S.wind_from;
+  for (const k of ["pin", "launch", "area"]) put(k, S[k]);
+  draw();
+  map.fitBounds(box.getBounds());
+} else say("Click the crest on the map to start");
+</script>
+</html>

@@ -6,7 +6,6 @@ No warning when manual mode exited. Every tstate change should have a notice.
 - Handle sites with plateu (store cross-sections on FC?)
 
 ## P2
-- App or Glider GPS to terrain mesh
 Learn wind direction based on crab vector/velocity
 - Autodiscovery of ideal circuit for given wind dir/speed
 
@@ -28,3 +27,4 @@ Learn wind direction based on crab vector/velocity
 - [x] Transmitter call-outs from the sim: mode changes, alarms (USB serial mode, `radio/`)
 - [x] Seek a DS entry with the switch at HIGH, and again after a failed one (`SEEK`)
 - [x] Autonomous ridge soaring and landing approach (altitude loss) (`DS_RIDGE`, LAND switch `DS_LAND_FN`)
+- [x] App or Glider GPS to terrain mesh (`just scenery walk`), area picked on a map (`just scenery pick`)

@@ -105,6 +105,8 @@ dimensions, so it is too strong over a lone knoll. PicaSim's licence allows nonc
 The ground view is from the launch point, so choose one that sees the lee too (`launch`, `side`).
 ```bash
 just scenery add MyRidge 40.3274 -111.9793 --wind-from 225         # pin on the crest; downloads the elevation
+just scenery pick MyRidge                                          # or choose all that on a map in the browser, see below
+just scenery walk MyRidge track.gpx --height 1.8                   # ground you walked with a GPS, see below
 just scenery list
 just scenery tune MyRidge --W 11,14                                # fly the stored tuning headless, side by side
 just scenery tune MyRidge TILT=25,30,35 NPLAN=3,4 --W 14 --save    # try every combination, store the best
@@ -112,6 +114,16 @@ just scenery tune MyRidge TILT=25,30,35 NPLAN=3,4 --W 14 --save    # try every c
 `add` warns if the pin is not on a crest that faces the wind. PicaSim must have run once before (`just picasim`). The `[params]` are DS params without `DS_`
 ([list](docs/params.md)). They are tuned to PicaSim's wind and the plane flown: a starting point for the aircraft there, not a
 clearance to fly. Heights are NAVD88, so survey the site itself for `ds_site.lua`.
+
+**Area:** `just scenery pick [name]` opens a map in the browser (needs internet). Drag the square over the area to simulate, 1 to 4 km a side, and set
+the crest pin, launch point and wind. The grid always has 1025 x 1025 points, so a smaller area is finer: 2 m apart for 2 km, 1 m for 1 km. Preview shows
+the relief and the section across the crest; Save writes the site file and keeps its `[params]`. A new name makes a new site, with its own tuning.
+Tune again after changing the ground.
+
+**Walked ground:** `just scenery walk <name> <file>` reads a GPX, a CSV (`lat,lon,alt`, optionally `acc` in m) or an ArduPilot `.bin` (carry the glider,
+with `LOG_DISARMED 1`), and adds it to `sites/walks/<name>.csv`. Choose it under Walk in `pick` to use it. It corrects the USGS ground: fully within 5 m of the track,
+fading out at 15 m, so walk lines less than 10 m apart. GPS and USGS heights have different zero levels, so the median offset of each track is
+removed: include ground that has not changed. Use RTK: phone heights are usually worse than USGS lidar, and `walk` warns when the scatter is over 1 m.
 
 ### Call-outs on the radio
 In USB serial mode the radio also speaks: launch, state changes, loop direction, why DS was refused, and alarms (low altitude, low

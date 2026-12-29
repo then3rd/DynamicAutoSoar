@@ -51,7 +51,7 @@ fleet wind="11" *args:
       PLANE=$p W={{ wind }} tools/run_picasim.sh --csv out/fleet_$p.csv {{ args }} || true
     done
 
-# Real places as PicaSim sceneries: add, list, tune, e.g. `just scenery tune UtahRidge RDG_S=10,20 --save`
+# Real places as PicaSim sceneries: add, pick (on a map), walk (GPS track), list, tune, e.g. `just scenery tune UtahRidge RDG_S=10,20 --save`
 scenery *args:
     uv run dsoar-scenery {{ args }}
 
