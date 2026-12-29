@@ -3,6 +3,7 @@ No warning when manual mode exited. Every tstate change should have a notice.
 
 ## P1
 - Front side loop
+- Handle sites with plateu (store cross-sections on FC?)
 
 ## P2
 - App or Glider GPS to terrain mesh

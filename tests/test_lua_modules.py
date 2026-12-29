@@ -184,3 +184,54 @@ def test_plan_widens_after_g_peaks_and_recovers(host):
     assert after(10)[0] == 3 and after(10)[::2] == (3, 2)  # never below 3; no more history resets there
     assert after(6.5)[0] == 3  # deadband
     assert [after(5)[0] for _ in range(5)] == [3.25, 3.5, 3.75, 4, 4]
+
+
+def lee_state(host, tas, wind=16.0, up=0.0, **kw):
+    """Level flight 40 m behind the crest and 20 m above it, heading upwind (west) into this wind."""
+    s = {"t": 0.0, "p": host.vec([0, 40, -20]), "v": host.vec([0, wind - tas, -up]), "q": host.quat(quat_from_euler(0, 0, -math.pi / 2)),
+         "f_body": host.vec([0, 0, -9.81]), "tas": tas, "sw": 2, "land": False, "stick": False, "overrun": False,
+         **{k: True for k in ("ekf_ok", "gps_ok", "rc_ok", "mode_ok", "fence_ok")}, **kw}
+    return host.table(s)
+
+
+@pytest.fixture
+def fsm(host):
+    prof = [[float(s), -0.5 * abs(s)] for s in range(-200, 301, 10)]
+    site = host.require("ds/site").new(host.table({"name": "t", "lee_az": 90.0, "profile": prof}), host.vec([0, 0, 0]))
+    f = host.require("ds/fsm").new(host.table({"VC": 11.8, "VMIN_X": 14}), site)
+    f.L = host.table({"xw": host.vec([0, 1, 0]), "n": host.vec([0, 0, -1])})
+    return f
+
+
+def test_headwind_is_remembered_below_the_layer(host, fsm):
+    fsm.track_wind(fsm, lee_state(host, 20.0))
+    assert fsm.head == pytest.approx(16)
+    for i in range(1, 101):  # 2 s in the calm air
+        fsm.track_wind(fsm, lee_state(host, 20.0, wind=0.0, t=i * 0.02))
+    assert fsm.head > 14
+
+
+def test_loop_is_left_before_it_hangs_in_the_wind(host, fsm):
+    fsm.head = 16
+    assert fsm.hanging(fsm, lee_state(host, 21.0), 20)
+    assert not fsm.hanging(fsm, lee_state(host, 25.0), 20)
+    assert not fsm.hanging(fsm, lee_state(host, 21.0), -10)  # below the layer: slow is normal there
+
+
+def test_exit_dives_for_speed_behind_the_crest_only(host, fsm):
+    fsm.head = 16
+    s = lee_state(host, 18.0)
+    lee, _, _, _ = fsm.slow_down(fsm, s, 20, 40, 40, 60)
+    out, _, _, _ = fsm.slow_down(fsm, s, 20, -40, 40, 60)
+    assert lee.z > 0 and out.z == pytest.approx(0, abs=0.5)  # z is down
+
+
+@pytest.mark.parametrize("tas, most", [(12.0, 1.5), (40.0, 6.0)])
+def test_abort_pulls_no_harder_than_the_airspeed_allows(host, fsm, tas, most):
+    fsm.state = fsm.ABORT
+    seen = {}
+    fsm.fly_accel = lambda f, s, a, nlim: seen.update(n=nlim, a=xyz(a)) or (0, 0, 0, 0, 0)
+    fsm.L = host.require("ds/plan").make(fsm.P, fsm.site, None, 30.0, None, 0)
+    fsm.update(fsm, lee_state(host, tas, wind=2 * tas, up=2.0))
+    assert seen["n"] == pytest.approx(most, abs=0.05)
+    assert seen["a"][1] < 0  # carried downwind: turns into the wind too

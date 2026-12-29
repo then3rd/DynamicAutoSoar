@@ -1,5 +1,5 @@
-# Tuned with the Jart at 11-14 m/s in our PicaSim wind (`just picasim-build`): 6 of 7 flights of 120 s kept looping, 1 lost speed
-# and crashed.
+# Tuned with the Jart at 11-14 m/s in our PicaSim wind (`just picasim-build`): 6 of 6 flights of 120 s survived. They left the loop
+# as slow 5 times in all, and got back into it 3 times.
 lat = 40.32742249165505  # pin, on the crest
 lon = -111.97930725711139
 wind_from = 225.0  # deg true

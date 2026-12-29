@@ -1,0 +1,7 @@
+# Tuning for the default scenery in our PicaSim wind (tools/run_picasim.sh applies it, not with SHEAR=0). The ground drops steeply behind
+# the crest and the calm air starts 20-25 m below it, so the loop has to go deeper than the Lua defaults.
+# Jart, headless flights of 120 s: 0 of 7 crashed at 10-14 m/s (5-13 loops), 3 of 3 at 8-9 m/s.
+[params]
+ZOFS = -10
+TILT = 45
+RMAX = 40

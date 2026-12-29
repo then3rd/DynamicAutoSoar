@@ -95,8 +95,8 @@ speeding it up over the top. `just picasim-build` builds PicaSim 1.9.2 from sour
 | `GROWTH` | 0.12 | its growth per m downwind |
 | `SPEEDUP` | 1 | strength of the compression; 0 = PicaSim's own windward side and lift |
 
-`SHEAR=0 SPEEDUP=0 just picasim 11` flies the original wind. The default scenery (and so `just fleet`) needs it for sustained loops: its lift behind
-the crest was PicaSim's own, and in our wind DS ends there after about one loop. Use the places in `sites/`, which are tuned for our wind. These are textbook values, not measured at any site. The compression is worked out in two
+`SHEAR=0 SPEEDUP=0 just picasim 11` flies the original wind. The default scenery (and so `just fleet`) has its own tuning for our wind in
+`tools/picasim/MountainsDynamicSoaring3D.toml`, used unless `SHEAR=0`; `--set` still wins. These are textbook values, not measured at any site. The compression is worked out in two
 dimensions, so it is too strong over a lone knoll. PicaSim's licence allows noncommercial use only, also for this build.
 
 ### Real places
@@ -161,7 +161,7 @@ How engagement and release work:
 - **Direction:** `DS_DIRN` 1 clockwise (default), -1 counter-clockwise, 0 automatic from the approach; the optional switch overrides it
   (high, low, mid). It is fixed at engagement, and the GCS shows it.
 - **Exit:** switch mid, or LAND on. The aircraft leaves the loop upwind, trades its excess speed for height and is in a steady glide
-  at about 1.4·VC, after 20 s at the latest. Then it ridge soars, or with `DS_RIDGE 0` releases. `DS_MAXLOOPS` and low-energy exits do the
+  at about 1.4·VC, faster in strong wind, after 20 s at the latest. Then it ridge soars, or with `DS_RIDGE 0` releases. `DS_MAXLOOPS` and low-energy exits do the
   same. With the switch still high it then seeks DS again, except after a terrain abort, overspeed or `DS_MAXLOOPS`: those need the switch to leave high.
   Too deep in the lee to ridge soar, it goes straight back into the loop if above 30 m, else releases until you have flown it out. Health exits (EKF, GPS, RC, fence, overrun)
   only climb out and level off upwind, so they release still fast.

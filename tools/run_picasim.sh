@@ -36,8 +36,11 @@ sed -e "s/mWindSpeed=\"[^\"]*\"/mWindSpeed=\"$W\" mShearLayerThickness=\"$SHEAR\
     -e "s/mWindGustAmplitudeFraction=\"[^\"]*\"/mWindGustAmplitudeFraction=\"$GUST\"/" \
     "$ENVS/$SCENERY.xml" > "$ENVS/dsoar$RUN.xml"
 
-grep -q mCrestSpeedup squashfs-root/usr/bin/PicaSim ||
+if ! grep -q mCrestSpeedup squashfs-root/usr/bin/PicaSim; then
   echo "flying PicaSim's own wind: for the shear layer and crest compression run 'just picasim-build'"
+elif [ "$SHEAR" != 0 ] && [ -f "$ROOT/tools/picasim/$SCENERY.toml" ]; then # a stock scenery tuned for our wind
+  set -- --site "$ROOT/tools/picasim/$SCENERY.toml" "$@"
+fi
 
 # separate settings folder, so your own PicaSim settings are untouched
 export XDG_DATA_HOME="$PS/home$RUN"

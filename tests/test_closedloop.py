@@ -72,7 +72,7 @@ def test_wind_drop_exits_safely():
 
 
 def test_wind_drop_without_station_exits_safely():
-    r = run(Scenario(W=10, T=45, events=[(15.0, "W", 3.0)]))
+    r = run(Scenario(W=10, T=48, events=[(15.0, "W", 3.0)]))
     assert not r.crashed and "EXIT" in states(r) and states(r)[-1] == "STANDBY"
     assert r.min_clear > 5
 
@@ -160,7 +160,7 @@ def test_exit_hands_over_in_steady_flight(W, dirn, noise, how, plane):
     path, roll = attitude(h)
     print(f"T={h['t'] - ex[0]['t']:.1f} s tas={h['tas']:.1f} ({h['tas'] / vc:.2f} VC) h={h['h']:.0f} s={h['s']:.0f} "
           f"path={path:.1f} roll={roll:.1f} min_clear={min(x['clear'] for x in ex):.0f}")
-    assert 1.2 < h["tas"] / vc < 1.6
+    assert 1.2 * vc < h["tas"] < max(1.6 * vc, h["wind"] + 7)  # faster in strong wind: not blown back over the crest
     assert abs(path) < 10 and abs(roll) < 10 and turn_rate(ex[-1], h) < 20
     assert h["h"] > 20 and h["s"] < 30
     assert h["t"] - ex[0]["t"] < 20.1
@@ -169,6 +169,14 @@ def test_exit_hands_over_in_steady_flight(W, dirn, noise, how, plane):
     after = [x for x in after if x["t"] < h["t"] + 5]
     assert after[-1]["t"] - h["t"] > 1.5
     assert all(0.9 * vc < x["tas"] < 2 * vc and x["clear"] > 15 and abs(attitude(x)[1]) < 15 for x in after)
+
+
+def test_exit_outruns_strong_wind():
+    # EXIT_V * VC is 16.5 m/s here: slower than the wind, it would hang behind the crest and sink into the lee
+    r = run(Scenario(W=18, T=30, noise=1, seed=1, glider=GliderParams(vc=11.8, ld=20), params={"RIDGE": 0, "MAXLOOPS": 2}))
+    ex, _ = handover(r)
+    assert not r.crashed and states(r)[-1] == "STANDBY"
+    assert all(x["tas"] > x["wind"] + 1 for x in ex if x["h"] > 0)
 
 
 def test_exit_time_limit():

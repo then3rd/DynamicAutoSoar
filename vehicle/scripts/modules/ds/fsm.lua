@@ -48,6 +48,9 @@ M.DEFAULTS = {
   RIDGE = 1, RDG_H = 40, RDG_S = 15, RDG_LEG = 140, LAND_H = 15,
 }
 
+local PENETRATE = 8 -- m/s: exit airspeed over the headwind behind the crest, less upwind of it
+local HANG = 6 -- m/s: end the loop if pointing upwind with less airspeed over the headwind than this
+
 local G = gd.G
 local UP = { x = 0, y = 0, z = -1 }
 
@@ -59,6 +62,7 @@ function M.new(params, site)
   self.site = site
   self.state = M.STANDBY
   self.tries = 0 -- DS entries that failed in a row
+  self.head = 0 -- see track_wind
   self.latched = false -- main switch must go LOW (with RIDGE = 0: leave HIGH) before another engagement
   self:reset_loop_stats()
   return self
@@ -73,6 +77,19 @@ end
 
 function M:set_params(params)
   for k, v in pairs(params) do self.P[k] = v end
+end
+
+-- Wind over the crest towards the lee (m/s), from ground speed minus airspeed: self.head. It holds the peak and forgets it
+-- slowly, because the air below the layer is calm and says nothing about the way out. Not in hard turns, where the
+-- nose is too far off the airflow.
+function M:track_wind(s)
+  local dt = math.min(self.t_wind and s.t - self.t_wind or 0, 1)
+  self.t_wind = s.t
+  if -s.f_body.z > 2 * G then return end
+  local va_hat = s.va_hat or g3.q_rotate(s.q, { x = 1, y = 0, z = 0 })
+  local w = g3.dot(s.v, self.site.lee) - s.tas * g3.dot(va_hat, self.site.lee)
+  self.w_now = (self.w_now or w) + math.min(dt / 0.5, 1) * (w - (self.w_now or w))
+  self.head = math.max(self.w_now, self.head * (1 - dt / 30), 0)
 end
 
 -- station wind usable for planning: fresh and in range (applies the station calibration factor WK).
@@ -275,16 +292,24 @@ end
 -- EXIT guidance: into the wind, climbing in proportion to the excess airspeed, so that the climb fades out as
 -- the speed reaches EXIT_V * VC. It works on the air velocity: upwind the ground speed can be close to zero.
 -- Returns the desired acceleration, the load limit, and whether the aircraft is level and
--- whether it is at that speed.
-function M:slow_down(s, h_r, clr, hmax)
+-- whether it is at that speed and past the crest.
+function M:slow_down(s, h_r, s_r, clr, hmax)
   local P = self.P
   local vmin = 1.15 * P.VMIN_X
   local v_t = math.max(P.EXIT_V * P.VC, vmin)
-  -- below EXIT_H height comes first: climb on down to vmin. Above it, dive a little if too slow.
-  local climb = 0.7 * (1 - ((h_r < P.EXIT_H and vmin or v_t) / math.max(s.tas, 1)) ^ 2)
-  -- level off smoothly at hmax and, in the dive, at EXIT_H
+  -- fast enough to get out against the wind, or it hangs behind the crest and sinks into the lee. Fades out over 30 m
+  -- upwind of the crest, but never slower than the wind: that blows it back over
+  local behind = s_r > 0
+  v_t = math.max(v_t, self.head + PENETRATE * g3.clamp(1 + s_r / 30, 0.25, 1))
+  -- below EXIT_H height comes first: climb on down to vmin, or over the lee to what still gets it out. Above it, dive a
+  -- little if too slow.
+  -- Height to give away in a dive: over the lee the ground is far down, and the calm air there costs no headwind.
+  local room = behind and clr - 2.5 * P.HMARG or h_r - P.EXIT_H
+  local v_low = behind and (h_r > 0 or room > 0) and math.max(vmin, self.head + PENETRATE - 3) or vmin
+  local climb = 0.7 * (1 - ((h_r < P.EXIT_H and v_low or v_t) / math.max(s.tas, 1)) ^ 2)
+  -- level off smoothly at hmax and, in the dive, when out of room
   local d = 1.5 * math.max(s.tas, 1)
-  climb = g3.clamp(climb, -g3.clamp((h_r - P.EXIT_H) / d, 0, math.rad(10)),
+  climb = g3.clamp(climb, -g3.clamp(room / d, 0, math.rad(behind and 20 or 10)),
     g3.clamp((hmax - h_r) / d, 0, math.rad(35)))
 
   local va_hat = s.va_hat or g3.q_rotate(s.q, { x = 1, y = 0, z = 0 })
@@ -300,7 +325,13 @@ function M:slow_down(s, h_r, clr, hmax)
 
   local wing = g3.q_rotate(s.q, { x = 0, y = 1, z = 0 })
   local level = math.abs(s.v.z) < 0.2 * s.tas and math.abs(wing.z) < 0.17 and clr > 2 * P.HMARG and h_r > P.ZOFS
-  return a_des, math.min(P.NEXIT, 2 * (s.tas / P.VMIN_X) ^ 2), level, s.tas > vmin and s.tas < v_t + 2
+  return a_des, math.min(P.NEXIT, 2 * (s.tas / P.VMIN_X) ^ 2), level, not behind and s.tas > vmin and s.tas < v_t + 2
+end
+
+-- Above the layer, pointing upwind and hardly getting anywhere: the loop is dying, leave while there is energy for it
+function M:hanging(s, h_r)
+  local va_hat = s.va_hat or g3.q_rotate(s.q, { x = 1, y = 0, z = 0 })
+  return h_r > self.P.ZOFS and g3.dot(va_hat, self.site.lee) < -0.7 and s.tas < self.head + HANG
 end
 
 -- commands for a desired acceleration with load limit nlim
@@ -339,6 +370,7 @@ function M:update(s)
   local ppred = g3.axpy(s.p, P.TPRED, s.v)
   local clr_pred = self.site:clearance(ppred)
   log.clr, log.h = math.min(clr, clr_pred), h_r
+  self:track_wind(s)
 
   -- --- STANDBY --------------------------------------------------------
   if self.state == M.STANDBY then
@@ -385,7 +417,7 @@ function M:update(s)
   end
   if self.state == M.ENTRY or self.state == M.LOOP then
     local why
-    if s.tas < P.VMIN_X then why = "slow"
+    if s.tas < P.VMIN_X or self.state == M.LOOP and self:hanging(s, h_r) then why = "slow"
     elseif s.tas > P.VNE then why = "vne"
     elseif not s.ekf_ok then why = "ekf"
     elseif not s.gps_ok then why = "gps"
@@ -429,7 +461,9 @@ function M:update(s)
 
   if self.state == M.ABORT then
     self.finish = false -- the loop led here: do not go back to it
-    a_des, nlim = g3.scale(UP, 0.8 * P.NMAX * G), P.NMAX
+    -- pull up, but not into a stall, and once climbing also turn into the wind: downwind it carries deeper into the lee
+    a_des, nlim = g3.scale(UP, 0.8 * P.NMAX * G), math.min(P.NMAX, 2 * (s.tas / P.VMIN_X) ^ 2)
+    if s.v.z < 0 and g3.dot(s.v, self.site.lee) > 0 then a_des = g3.axpy(a_des, -0.5 * P.NMAX * G, self.site.lee) end
     if (s.t - self.t_state > P.ABORT_T) or (s.v.z < -3 and clr > P.HMARG and clr_pred > P.HMARG) then
       self:goto_state(M.EXIT, self.reason)
     end
@@ -440,7 +474,7 @@ function M:update(s)
     if not (s.ekf_ok and s.gps_ok and s.rc_ok and s.fence_ok) or s.overrun then self.quick = true end
     -- then only climb a little and level off
     local level, slow
-    a_des, nlim, level, slow = self:slow_down(s, h_r, math.min(clr, clr_pred), self.quick and 2 * P.EXIT_H or P.EXIT_HMAX)
+    a_des, nlim, level, slow = self:slow_down(s, h_r, s_r, math.min(clr, clr_pred), self.quick and 2 * P.EXIT_H or P.EXIT_HMAX)
     -- on the downwind half of the loop: fly the rest of it, it leads out of the lee and gains energy. Turning
     -- there instead can come close to the hill.
     local down = g3.dot(pr.that, L.xw)
