@@ -46,7 +46,7 @@ uv run dsoar-sim --W 10 --T 60                       # closed-loop DS with the v
 uv run dsoar-sim --W 10 --gust 0.15 --dir-sigma 10   # gusty
 uv run dsoar-sim --W 10 --noise 1                    # realistic sensor errors (0 = ideal)
 uv sync --extra viz && uv run dsoar-sim --W 10 --T 30 --plot --animate out/ds.gif   # figure + replay
-W=11 tools/run_picasim.sh --T 120  # same Lua in PicaSim; put its Linux AppImage in external/picasim first
+W=11 tools/run_picasim.sh --T 120  # same Lua in PicaSim; the first run downloads it into external/picasim
 just picasim-build                 # once, after the first PicaSim run: adds our shear layer and crest compression, see below
 SCENERY=UtahRidge just picasim 14 --rc   # a real place from sites/, see below (or a stock 3D scenery, by its file name)
 just picasim 11 --rc               # fly PicaSim yourself with an RC transmitter on USB, see below
